@@ -28,6 +28,12 @@ const CFG_W = path.join(DB_DIR, TAG + "-w.json");
 const CFG_H2 = path.join(DB_DIR, TAG + "-h2.json");   // 跨驱动切换回归用（h2 内存库）
 const CFG_BAD = path.join(DB_DIR, TAG + "-bad.json"); // open 必失败的连接（验证失败不污染其它连接）
 const CFG_P2 = path.join(DB_DIR, TAG + "-p2.json");   // 并行回归用（同驱动、不同库 → 同 JVM 不同连接）
+const CFG_DRIVERS = path.join(JMG_HOME, "drivers.json");
+const CFG_ALIAS = path.join(DB_DIR, TAG + "-alias.json");
+const CFG_PG_W = path.join(DB_DIR, TAG + "-pg-w.json");
+const CFG_MYSQL_RO = path.join(DB_DIR, TAG + "-mysql-ro.json");
+const ALIAS_DIALECTS = ["tidb", "oceanbase", "starrocks", "doris", "goldendb"];
+const CFG_ALIAS_WRITES = ALIAS_DIALECTS.map((a) => path.join(DB_DIR, `${TAG}-alias-w-${a}.json`));
 const DB_FILE2 = path.join(TMP, TAG + "-p2.db");
 const DRIVER_DIR = path.join(JMG_HOME, "drivers");
 fs.mkdirSync(DB_DIR, { recursive: true });
@@ -129,6 +135,19 @@ for (let i = 1; i <= 8; i++) runJava([`INSERT INTO t1 (id, name, v) VALUES (${i}
 // allowDdl 仅本测试连接（P1-1 用：DDL 提交后 schema 缓存应失效）
 fs.writeFileSync(CFG_W, JSON.stringify({ database: { dialect: "sqlite", database: DB_FILE.replace(/\\/g, "/"), allowWrite: true, allowDdl: true } }));
 
+// 0.5.0 hardening：drivers.json 必须在 $JMG_HOME 根（旧实现误读 connections/）
+const TEST_SQLITE_JARS = ["sqlite-jdbc-3.46.1.0.jar", "slf4j-api-2.0.16.jar"].map((f) => path.join(DRIVER_DIR, f));
+const DRIVERS_BACKUP = fs.existsSync(CFG_DRIVERS) ? fs.readFileSync(CFG_DRIVERS, "utf8") : null;
+fs.writeFileSync(CFG_DRIVERS, JSON.stringify({ aliases: { "regress-alias": TEST_SQLITE_JARS } }));
+fs.writeFileSync(CFG_ALIAS, JSON.stringify({ database: { dialect: "regress-alias", url: "jdbc:sqlite::memory:", driverClass: "org.sqlite.JDBC", description: "alias via root drivers.json" } }));
+// 这些连接只需要到达守卫层：缺驱动文件会让"守卫漏判"表现为「缺少驱动」而不是「WHERE 拒绝」。
+const MISSING_DRIVER = path.join(TMP, TAG + "-missing-driver.jar");
+ALIAS_DIALECTS.forEach((a, idx) => {
+  fs.writeFileSync(CFG_ALIAS_WRITES[idx], JSON.stringify({ database: { dialect: a, allowWrite: true, driverJar: [MISSING_DRIVER] } }));
+});
+fs.writeFileSync(CFG_PG_W, JSON.stringify({ database: { dialect: "postgresql", allowWrite: true, driverJar: [MISSING_DRIVER] } }));
+fs.writeFileSync(CFG_MYSQL_RO, JSON.stringify({ database: { dialect: "mysql", driverJar: [MISSING_DRIVER] } }));
+
 // ── MCP server（stdio）───────────────────────────────────────────────────────
 const srv = spawn(process.execPath, [SERVER], { stdio: ["pipe", "pipe", "pipe"] });
 let buf = "";
@@ -160,13 +179,24 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   const names = tools.result.tools.map((t) => t.name);
   check("四个工具都在", ["db_query", "db_connections", "db_dialects", "db_execute"].every((n) => names.includes(n)), names.join(","));
   check("新工具已注册（db_indexes/db_explain）", ["db_indexes", "db_explain"].every((n) => names.includes(n)), names.join(","));
+  const execTool = tools.result.tools.find((t) => t.name === "db_execute");
+  check("db_execute schema 暴露 timeout", Boolean(execTool?.inputSchema?.properties?.timeout), "");
 
   console.log("== 连接发现 ==");
   const conns = await call(3, "db_connections", {});
   check("测试连接被列出", txt(conns).includes(TAG), txt(conns).slice(0, 120));
   check("连接描述已透传", txt(conns).includes("regress-db"), txt(conns).slice(0, 160));
+  const aliasConns = await call(121, "db_connections", {});
+  const aliasLine = txt(aliasConns).split("\n").find((l) => l.includes(TAG + "-alias:"));
+  check("drivers.json 从 $JMG_HOME 根读取（alias 生效）", Boolean(aliasLine) && aliasLine.includes("drivers.json aliases"), aliasLine || txt(aliasConns).slice(0, 200));
   const unknown = await call(4, "db_query", { sql: "SELECT 1", connection: "no-such-conn" });
   check("未知连接有清晰报错", isErr(unknown) && txt(unknown).includes("未知连接"), "");
+  const noConn = await call(90, "db_query", { sql: "SELECT 1" });
+  check("缺 connection 被拒（没有默认库）", isErr(noConn) && txt(noConn).includes("connection"), txt(noConn).slice(0, 140));
+  const defConn = await call(91, "db_query", { sql: "SELECT 1", connection: "default" });
+  check("connection=default 被拒", isErr(defConn) && txt(defConn).includes("default"), txt(defConn).slice(0, 140));
+  const schemaNoConn = await call(92, "db_schema", { table: "t1" });
+  check("db_schema 缺 connection 同样被拒", isErr(schemaNoConn) && txt(schemaNoConn).includes("connection"), txt(schemaNoConn).slice(0, 140));
   check("连接列表标注写权限", /只读|可写/.test(txt(conns)), txt(conns).slice(0, 200));
   const dialects = await call(48, "db_dialects", {});
   check("db_dialects 展示常驻 JVM 池", /当前常驻 JVM：/.test(txt(dialects)), txt(dialects).slice(0, 200));
@@ -180,6 +210,29 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   check("单条 json 合法且取到值", jOk, jErr || txt(j).slice(0, 120));
   const trunc = await call(7, "db_query", { sql: "SELECT id FROM t1", connection: TAG, maxRows: 3 });
   check("maxRows=3 截断提示", txt(trunc).includes("截断") || txt(trunc).includes("(共 3"), txt(trunc).slice(-120));
+  const singleErr = await call(122, "db_query", { sql: "SELECT no_such_col FROM t1", connection: TAG });
+  check("单条 SQL 报错返回 isError", isErr(singleErr) && /no_such_col|SQL error|查询失败/i.test(txt(singleErr)), txt(singleErr).slice(0, 160));
+  const ctl = await call(123, "db_query", { sql: "SELECT char(9) AS tab, char(8) AS bs, char(10) AS nl, 'C:\\new' AS p", connection: TAG, format: "json" });
+  let ctlOk = false, ctlErr = "";
+  try {
+    const rawCtl = txt(ctl);
+    const a = rawCtl.indexOf("[");
+    const b = rawCtl.indexOf("]", a);
+    const arr = JSON.parse(rawCtl.slice(a, b + 1));
+    ctlOk = arr[0].tab === "\t" && arr[0].bs === "\b" && arr[0].nl === "\n" && arr[0].p === "C:\\new";
+  } catch (e) {
+    ctlErr = e.message + " 原文:" + txt(ctl).slice(0, 160);
+  }
+  check("json 结果保留反斜杠/控制字符且仍合法", ctlOk, ctlErr || txt(ctl).slice(0, 160));
+  const oneShotJson = runJava(["SELECT char(9) AS tab, char(8) AS bs, char(10) AS nl, 'C:\\new' AS p", "--json"]);
+  let oneJsonOk = false, oneJsonErr = "";
+  try {
+    const arr = JSON.parse(oneShotJson.stdout);
+    oneJsonOk = arr[0].tab === "\t" && arr[0].bs === "\b" && arr[0].nl === "\n" && arr[0].p === "C:\\new";
+  } catch (e) {
+    oneJsonErr = e.message + " out:" + oneShotJson.stdout.slice(0, 160) + " err:" + String(oneShotJson.stderr || "").slice(0, 80);
+  }
+  check("一次性 Java json 保留控制字符且合法", oneJsonOk, oneJsonErr);
 
   const schemaSqlite = await call(47, "db_schema", { connection: TAG, table: "t1" });
   check(
@@ -263,12 +316,36 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   console.log("== 方言族与 schema SQL ==");
   // MySQL 的 information_schema 是全实例视图：少 TABLE_SCHEMA 会把同名表各库的列混在一起返回
   const { buildSchemaSql, buildSearchSql } = require(path.join(__dirname, "..", "schema-cache.js"));
+  const { buildIndexSql } = require(path.join(__dirname, "..", "index-meta.js"));
   const mySchema = buildSchemaSql({ dialect: "tidb", database: "demo" }, "t1").sql;
   const mySearch = buildSearchSql({ dialect: "oceanbase", database: "demo" }, "col").sql;
   check("MySQL 族 schema SQL 带 TABLE_SCHEMA", /TABLE_SCHEMA = 'demo'/.test(mySchema) && /TABLE_NAME = 't1'/.test(mySchema), mySchema.slice(0, 140));
   check("MySQL 族列搜索带 TABLE_SCHEMA", /TABLE_SCHEMA = 'demo'/.test(mySearch), mySearch.slice(0, 140));
   check("PG 族别名 kingbase 可用", /table_schema = 'demo'/.test(buildSchemaSql({ dialect: "kingbase", database: "demo" }, "t1").sql), "");
-  check("MSSQL 别名 sqlserver 可用", /TABLE_SCHEMA = 'DEMO'/.test(buildSchemaSql({ dialect: "sqlserver", database: "demo" }, "t1").sql), "");
+  const mssqlDefault = buildSchemaSql({ dialect: "sqlserver", database: "demo" }, "t1").sql;
+  check(
+    "MSSQL 未给 schema 时用 SCHEMA_NAME()（库名不再当 schema）",
+    /TABLE_SCHEMA = SCHEMA_NAME\(\)/.test(mssqlDefault) && /TABLE_NAME = 't1'/.test(mssqlDefault),
+    mssqlDefault.slice(0, 160)
+  );
+  check(
+    "MSSQL 显式 schema 生效（不再强制大写）",
+    /TABLE_SCHEMA = 'reporting'/.test(buildSchemaSql({ dialect: "sqlserver", database: "demo" }, "t1", "reporting").sql),
+    ""
+  );
+  check(
+    "MSSQL db_indexes 用 SCHEMA_NAME() 解析 OBJECT_ID",
+    /OBJECT_ID\(QUOTENAME\(SCHEMA_NAME\(\)\)/.test(buildIndexSql({ dialect: "mssql", database: "demo" }, "t1").sql),
+    ""
+  );
+  check(
+    "PG 列注释 join 同时限定 schema（同名表不重复）",
+    /pg_statio_all_tables st ON st\.schemaname = c\.table_schema AND st\.relname = c\.table_name/.test(buildSchemaSql({ dialect: "postgresql", database: "demo" }, "t1").sql),
+    ""
+  );
+  const { canonicalDialect } = require(path.join(__dirname, "..", "daemon-path.js"));
+  const aliasPairs = [["sqlserver", "mssql"], ["sqlite3", "sqlite"], ["tidb", "mysql"], ["kingbase", "postgresql"], ["hive2", "hive"], ["dameng", "dm"], ["presto", "presto"]];
+  check("daemon 快路径方言别名归一", aliasPairs.every(([a, b]) => canonicalDialect(a) === b), aliasPairs.map(([a]) => a + "→" + canonicalDialect(a)).join(", "));
   // v0.2：补 DB2 / ClickHouse / Trino(Presto) / H2 的 schema + 列搜索
   const db2Schema = buildSchemaSql({ dialect: "db2", database: "demo" }, "t1").sql;
   check("DB2 schema SQL（SYSCAT.COLUMNS）", /SYSCAT\.COLUMNS/.test(db2Schema) && /TABSCHEMA = 'DEMO'/.test(db2Schema), db2Schema.slice(0, 140));
@@ -296,6 +373,33 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   // 纯函数单测：MySQL 反斜杠转义不得让字符串提前闭合（否则 \' 之后的 WHERE 会被当成真语法）
   const bsMasked = maskLiterals("UPDATE t1 SET name = 'x\\' WHERE 1=1 #'", { backslashEscapes: true });
   check("反斜杠转义不得提前闭合字符串", !/\bwhere\b/i.test(bsMasked), bsMasked.slice(0, 120));
+  const dollarMasked = maskLiterals("UPDATE t1 SET note = $$ WHERE id=1 $$", { dollarQuotes: true });
+  check("PG 美元引号内容被掩码（WHERE 不参与判定）", !/\bwhere\b/i.test(dollarMasked), dollarMasked.slice(0, 120));
+  const mysqlDashMasked = maskLiterals("SELECT 1--1; DROP TABLE t1", { mysqlDoubleDash: true });
+  check("MySQL -- 后无空白按运算符处理（DROP 仍可见）", /\bdrop\b/i.test(mysqlDashMasked), mysqlDashMasked.slice(0, 120));
+  const execMasked = maskLiterals("SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */");
+  check("MySQL 版本注释内容不再被当普通注释抹掉", /\boutfile\b/i.test(execMasked), execMasked.slice(0, 120));
+  const uniDollarMasked = maskLiterals("UPDATE t1 SET note=$标签$ WHERE id=1 $标签$", { dollarQuotes: true });
+  check("PG Unicode 美元引号 tag 被掩码", !/\bwhere\b/i.test(uniDollarMasked), uniDollarMasked.slice(0, 120));
+  const pgEMasked = maskLiterals("UPDATE t1 SET note=E'x\\' WHERE 1=1 '", { backslashEscapes: false, pgEscapeStrings: true });
+  check("PG E'...' 反斜杠转义不得提前闭合", !/\bwhere\b/i.test(pgEMasked), pgEMasked.slice(0, 120));
+  const ctrlDashMasked = maskLiterals("UPDATE t1 SET note='x'--" + String.fromCharCode(1) + " WHERE 1=1", { mysqlDoubleDash: true });
+  check("MySQL -- 后跟控制字符仍按行注释掩码", !/\bwhere\b/i.test(ctrlDashMasked), JSON.stringify(ctrlDashMasked).slice(0, 120));
+  const pgBypass = await call(124, "db_execute", { sql: "UPDATE t1 SET note=$$ WHERE id=1 $$", connection: TAG + "-pg-w", reason: "回归：美元引号里的 where 不得绕过" });
+  check("PG 美元引号 WHERE 绕过被拒", isErr(pgBypass) && /WHERE/.test(txt(pgBypass)) && !/缺少驱动/.test(txt(pgBypass)), txt(pgBypass).slice(0, 140));
+  const pgE = await call(134, "db_execute", { sql: "UPDATE t1 SET note=E'x\\' WHERE 1=1 '", connection: TAG + "-pg-w", reason: "回归：PG E 字符串里的 where 不得绕过" });
+  check("PG E'...' 里的 WHERE 绕过被拒", isErr(pgE) && /WHERE/.test(txt(pgE)) && !/缺少驱动/.test(txt(pgE)), txt(pgE).slice(0, 140));
+  const pgUni = await call(135, "db_execute", { sql: "UPDATE t1 SET note=$标签$ WHERE id=1 $标签$", connection: TAG + "-pg-w", reason: "回归：Unicode 美元引号 tag 不得绕过" });
+  check("PG Unicode 美元引号 WHERE 绕过被拒", isErr(pgUni) && /WHERE/.test(txt(pgUni)) && !/缺少驱动/.test(txt(pgUni)), txt(pgUni).slice(0, 140));
+  for (let k = 0; k < ALIAS_DIALECTS.length; k++) {
+    const a = ALIAS_DIALECTS[k];
+    const r = await call(125 + k, "db_execute", {
+      sql: "UPDATE t1 SET note='x\\' WHERE 1=1 -- '",
+      connection: `${TAG}-alias-w-${a}`,
+      reason: "回归：MySQL 协议族别名反斜杠转义",
+    });
+    check(`${a} 的反斜杠转义与 mysql 一致（WHERE 不得被骗过）`, isErr(r) && /WHERE/.test(txt(r)) && !/缺少驱动/.test(txt(r)), txt(r).slice(0, 140));
+  }
   const semi = await call(62, "db_execute", { sql: "INSERT INTO t1 (id, name) VALUES (100, 'a;b')", connection: TAG + "-w", reason: "回归：值里的分号不算多语句" });
   check("值含分号的 INSERT 不被误杀", !isErr(semi) && /影响 1 行/.test(txt(semi)), txt(semi).slice(0, 140));
   const callWord = await call(63, "db_execute", { sql: "INSERT INTO t1 (id, name) VALUES (101, 'call me')", connection: TAG + "-w", reason: "回归：值里的 call 不算存储过程" });
@@ -310,6 +414,12 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   check("SELECT ... INTO OUTFILE 被拒", isErr(outfile) && /文件/.test(txt(outfile)), txt(outfile).slice(0, 160));
   const loadFile = await call(67, "db_query", { sql: "SELECT load_file('/etc/passwd') AS x", connection: TAG });
   check("SELECT LOAD_FILE 被拒", isErr(loadFile) && /文件/.test(txt(loadFile)), txt(loadFile).slice(0, 160));
+  const selectInto = await call(130, "db_query", { sql: "SELECT * INTO new_table FROM t1", connection: TAG });
+  check("SELECT ... INTO 被拒（不仅仅是 OUTFILE）", isErr(selectInto) && /INTO|只读/.test(txt(selectInto)), txt(selectInto).slice(0, 160));
+  const execOutfile = await call(131, "db_query", { sql: "SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */", connection: TAG });
+  check("MySQL 可执行注释里的 OUTFILE 被拒", isErr(execOutfile) && /文件|OUTFILE|只读/i.test(txt(execOutfile)), txt(execOutfile).slice(0, 160));
+  const mysqlDash = await call(132, "db_query", { sql: "SELECT 1--1; DROP TABLE t1", connection: TAG + "-mysql-ro" });
+  check("MySQL --x 不按行注释处理（后续 DROP 被拒）", isErr(mysqlDash) && /关键字|只读|拒绝/.test(txt(mysqlDash)) && !/缺少驱动/.test(txt(mysqlDash)), txt(mysqlDash).slice(0, 160));
 
   console.log("== db_execute 写路径 ==");
   const noAllow = await call(15, "db_execute", { sql: "UPDATE t1 SET v = 99 WHERE id = 1", connection: TAG, reason: "未开写权限应被拒" });
@@ -329,6 +439,8 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   check("提交后数据已变（99）", txt(after2).includes("99"), "");
   const cap = await call(22, "db_execute", { sql: "UPDATE t1 SET v = v WHERE id > 0", connection: TAG + "-w", reason: "回归测试：超上限应回滚", confirm: "YES", maxAffected: 3 });
   check("超 maxAffected 自动回滚", isErr(cap) && /回滚/.test(txt(cap)), txt(cap).slice(0, 140));
+  const writeErr = await call(133, "db_execute", { sql: "INSERT INTO t1 (id, name, v) VALUES (1, 'dup', 1)", connection: TAG + "-w", reason: "回归：daemon 写错误不得 fallback 重放", confirm: "YES" });
+  check("daemon 写错误直接返回常驻错误（不 fallback）", isErr(writeErr) && txt(writeErr).includes("常驻"), txt(writeErr).slice(0, 180));
 
   console.log("== P1-1 DDL 后 schema 缓存失效 ==");
   const schBefore = await call(68, "db_schema", { connection: TAG + "-w", table: "t1" });
@@ -366,7 +478,11 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
 });
 
 function cleanup() {
-  for (const f of [CFG, CFG_W, CFG_H2, CFG_BAD, CFG_P2, DB_FILE, DB_FILE2, path.join(TMP, TAG + "-blocker")]) {
+  try {
+    if (DRIVERS_BACKUP !== null) fs.writeFileSync(CFG_DRIVERS, DRIVERS_BACKUP);
+    else fs.unlinkSync(CFG_DRIVERS);
+  } catch { /* 已不存在或不可还原 */ }
+  for (const f of [CFG, CFG_W, CFG_H2, CFG_BAD, CFG_P2, CFG_ALIAS, CFG_PG_W, CFG_MYSQL_RO, ...CFG_ALIAS_WRITES, DB_FILE, DB_FILE2, path.join(TMP, TAG + "-blocker")]) {
     try { fs.unlinkSync(f); } catch { /* */ }
   }
 }

@@ -18,6 +18,31 @@ const JMG_HOME = process.env.JMG_HOME || path.join(os.homedir(), ".jdbc-mcp-guar
 const { bridgeJarPath } = require("./java-bridge.js");
 
 // 方言 → JDBC URL（复刻 DbQuery.java dialectSpec）
+// 文档支持的别名先归一到 canonical，否则 sqlserver/sqlite3/tidb 等别名会每次退回一次性 JVM。
+const DIALECT_ALIASES = {
+  dameng: "dm",
+  mariadb: "mysql",
+  tidb: "mysql",
+  oceanbase: "mysql",
+  starrocks: "mysql",
+  doris: "mysql",
+  goldendb: "mysql",
+  postgres: "postgresql",
+  opengauss: "postgresql",
+  gaussdb: "postgresql",
+  kingbase: "postgresql",
+  highgo: "postgresql",
+  vastbase: "postgresql",
+  sqlserver: "mssql",
+  sqlite3: "sqlite",
+  hive2: "hive",
+};
+
+function canonicalDialect(dialect) {
+  const d = String(dialect || "").trim().toLowerCase();
+  return DIALECT_ALIASES[d] || d;
+}
+
 const DIALECT_URLS = {
   dm: { driver: "dm.jdbc.driver.DmDriver", tpl: "jdbc:dm://{host}:{port}/{database}?useSSL=false&charset=UTF-8" },
   mysql: { driver: "com.mysql.cj.jdbc.Driver", tpl: "jdbc:mysql://{host}:{port}/{database}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai" },
@@ -28,12 +53,14 @@ const DIALECT_URLS = {
   db2: { driver: "com.ibm.db2.jcc.DB2Driver", tpl: "jdbc:db2://{host}:{port}/{database}" },
   clickhouse: { driver: "com.clickhouse.jdbc.ClickHouseDriver", tpl: "jdbc:clickhouse://{host}:{port}/{database}" },
   trino: { driver: "io.trino.jdbc.TrinoDriver", tpl: "jdbc:trino://{host}:{port}/{database}" },
+  presto: { driver: "com.facebook.presto.jdbc.PrestoDriver", tpl: "jdbc:presto://{host}:{port}/{database}" },
+  hive: { driver: "org.apache.hive.jdbc.HiveDriver", tpl: "jdbc:hive2://{host}:{port}/{database}" },
   h2: { driver: "org.h2.Driver", tpl: "jdbc:h2:{database}" },
 };
 
 function buildJdbcUrl(meta, db) {
   if (db.url && String(db.url).trim()) return { url: String(db.url).trim(), driver: db.driverClass || "" };
-  const d = DIALECT_URLS[meta.dialect];
+  const d = DIALECT_URLS[canonicalDialect(meta.dialect)];
   if (!d) return null;
   if (!d.tpl) {
     const svc = String(db.database || "").includes("/");
@@ -104,7 +131,8 @@ async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, forma
   if (daemonDisabled()) return null;
   const t = target(meta, driver);
   if (!t) return null;
-  const list = sqls && sqls.length ? sqls : [sql];
+  const isBatch = Boolean(sqls && sqls.length);
+  const list = isBatch ? sqls : [sql];
   const parts = [];
   const total = list.length;
   for (let i = 0; i < total; i++) {
@@ -116,6 +144,8 @@ async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, forma
       return { error: String(e.message || e) };
     }
     if (!r.ok) {
+      // 单条调用与一次性路径保持同一契约：失败必须带 isError；批量才按块返回 @@ERROR。
+      if (!isBatch) return { error: r.error || "daemon query 失败" };
       // 单条失败只标记该块，不炸整批（与一次性进程 --multi 的 @@ERROR 语义一致）
       parts.push("【" + (i + 1) + "/" + total + "】 " + String(list[i]).replace(/\s+/g, " ").slice(0, 90) + "\n@@ERROR " + r.error);
       continue;
@@ -136,8 +166,11 @@ async function tryDaemonWrite(meta, driver, { sql, dryRun, maxAffected, timeout 
   try {
     r = await runner.write(t, { sql, dryRun, maxAffected, timeout });
   } catch (e) {
-    return { error: e.message };
+    return { error: String(e.message || e) };
   }
+  // 写请求一旦发到 daemon 就不能假定“没执行”：失败/超时都原样返回错误，
+  // 绝不能让 server 把它当 null 再落一次一次性 JVM（可能重复写）。
+  if (!r.ok) return { error: r.error || "daemon write 失败" };
   return { affected: r.affected, committed: r.committed, aborted: r.aborted || null, dryRun: r.dryRun || false };
 }
 
@@ -146,4 +179,4 @@ function poolStats() {
   return runner.stats();
 }
 
-module.exports = { tryDaemonQuery, tryDaemonWrite, poolStats };
+module.exports = { tryDaemonQuery, tryDaemonWrite, poolStats, canonicalDialect };

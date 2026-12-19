@@ -18,7 +18,7 @@
  *   5) 从 Maven 镜像自动下载并缓存（默认阿里云 → 中央仓库；可用 drivers.json.repos 覆盖）
  *
  * 配置根：JMG_HOME（默认 ~/.jdbc-mcp-guard）
- *   connections/<name>.json   连接配置（含写开关；default.json 即默认连接）
+ *   connections/<name>.json   连接配置（含写开关）；没有默认连接，每次调用必须显式传 connection
  *   drivers/                  驱动缓存（自动下载）
  *   audit.jsonl               写操作审计（含被拒/预演）
  */
@@ -69,8 +69,12 @@ function cacheableMeta(text) {
 }
 
 function auditPreview(sql, dialect) {
-  const esc = dialect == null ? true : AUDIT_MYSQL.has(String(dialect).toLowerCase());
-  return maskLiterals(String(sql == null ? "" : sql), { backslashEscapes: esc })
+  return maskLiterals(String(sql == null ? "" : sql), {
+    backslashEscapes: mysqlBackslashEscapes(dialect),
+    pgEscapeStrings: pgEscapeStringsFor(dialect),
+    dollarQuotes: dollarQuotesFor(dialect),
+    mysqlDoubleDash: mysqlDoubleDashFor(dialect),
+  })
     .replace(/'\s*'/g, "'?'")
     .replace(/"\s*"/g, '"?"')
     .replace(/\s+/g, " ")
@@ -83,9 +87,29 @@ const READONLY_KEYWORDS = new Set(["select", "with", "show", "desc", "describe",
 // 反斜杠转义是否生效：MySQL 族 true；达梦/MSSQL/SQLite/PG/Oracle 等标准串里 \ 是普通字符。
 // 空/未知方言按 true（安全方向：宁可多掩码导致误拒，不可漏判）。
 function mysqlBackslashEscapes(dialect) {
-  const d = String(dialect || "").toLowerCase();
+  const d = String(dialect || "").trim().toLowerCase();
   if (!d) return true;
-  return /mysql|mariadb/.test(d);
+  if (AUDIT_MYSQL.has(d)) return true;
+  // 已知的非 MySQL 方言（DIALECT_TO_DRIVER 里有映射的）用标准字符串规则；未知方言仍按安全方向 true。
+  return !DIALECT_TO_DRIVER[d];
+}
+
+// PostgreSQL 族的美元引号 $$...$$ / $tag$...$tag$；未知方言保守开启（只可能误拒，不会漏判）。
+function dollarQuotesFor(dialect) {
+  const d = String(dialect || "").trim().toLowerCase();
+  if (!d) return true;
+  if (!DIALECT_TO_DRIVER[d]) return true;
+  return DIALECT_TO_DRIVER[d] === "postgresql";
+}
+
+// PostgreSQL 的标准 '...' 不转义反斜杠，但 E'...' 仍然支持 \'；写/读守卫按字面量逐个判断。
+function pgEscapeStringsFor(dialect) {
+  return DIALECT_TO_DRIVER[String(dialect || "").trim().toLowerCase()] === "postgresql";
+}
+
+// MySQL 的 -- 只有后面跟空白/结尾时才是注释（--1 是减负号）；其他方言沿用标准 -- 注释。
+function mysqlDoubleDashFor(dialect) {
+  return AUDIT_MYSQL.has(String(dialect || "").trim().toLowerCase());
 }
 // 二次防线：即使首关键字合法（如 WITH ... DELETE），出现这些写/DDL 关键字一律拒绝。
 // 判定一律在 maskLiterals() 的掩码 body 上做，否则「WHERE remark='update'」会被误杀（P0-1）。
@@ -140,7 +164,11 @@ function loadJson(file) {
 }
 
 function driverSettings() {
-  const cfg = loadJson(path.join(DB_DIR, "drivers.json")) || {};
+  // 文档约定 $JMG_HOME/drivers.json；兼容旧版误放在 connections/ 下的配置（后者仅回退）。
+  const cfg =
+    loadJson(path.join(JMG_HOME, "drivers.json")) ||
+    loadJson(path.join(DB_DIR, "drivers.json")) ||
+    {};
   return {
     aliases: cfg.aliases || {},
     repos: Array.isArray(cfg.repos) && cfg.repos.length ? cfg.repos : DEFAULT_REPOS,
@@ -414,7 +442,12 @@ function auditNote() {
 function assertReadOnly(sql, dialect) {
   // P0-1：判定一律用掩码 body —— 注释/字符串字面量里的关键字不再影响只读判定，
   // 同时修掉「值里含分号被当多语句」「WHERE remark='update' 被误杀」。
-  const body = maskLiterals(sql, { backslashEscapes: mysqlBackslashEscapes(dialect) }).replace(/;\s*$/, "");
+  const body = maskLiterals(sql, {
+    backslashEscapes: mysqlBackslashEscapes(dialect),
+    pgEscapeStrings: pgEscapeStringsFor(dialect),
+    dollarQuotes: dollarQuotesFor(dialect),
+    mysqlDoubleDash: mysqlDoubleDashFor(dialect),
+  }).replace(/;\s*$/, "");
   const first = (body.match(/^[A-Za-z]+/) || [""])[0].toLowerCase();
   if (!READONLY_KEYWORDS.has(first)) {
     throw new Error(
@@ -428,6 +461,10 @@ function assertReadOnly(sql, dialect) {
   // P1-2：文件 I/O / 服务端文件外带与写守卫对称（INTO OUTFILE / LOAD_FILE / COPY / pg_read_file …）
   if (FILE_IO.test(body)) {
     throw new Error("只读守卫拒绝执行：语句里含文件 I/O / 服务端文件读取关键字（INTO OUTFILE / LOAD_FILE / COPY / pg_read_file 等），一律不放行。");
+  }
+  // PostgreSQL / SQL Server 的 SELECT ... INTO 会建表并写入；MySQL 的 INTO @var 也会改会话状态。
+  if (/\binto\b/i.test(body)) {
+    throw new Error("只读守卫拒绝执行：检测到 SELECT ... INTO（会建表/写文件或改写会话变量），不属于只读查询。");
   }
   // 多语句检测：在掩码 body 上做，字面量里的分号不再误判
   if (/;\s*\S/.test(body)) {
@@ -446,7 +483,6 @@ function compileClassSync() {
     /* 需要编译 */
   }
   if (!fs.existsSync(JAVA_SRC)) {
-    if (fs.existsSync(path.join(legacyDir, "DbQuery.class"))) return legacyDir;
     throw new Error(`找不到查询器源码：${JAVA_SRC}`);
   }
   fs.mkdirSync(CLASS_CACHE, { recursive: true });
@@ -455,7 +491,6 @@ function compileClassSync() {
     execFileSync(javac, ["-encoding", "UTF-8", "-d", CLASS_CACHE, JAVA_SRC], { stdio: "pipe", windowsHide: true, timeout: 60000 });
     return CLASS_CACHE;
   } catch (error) {
-    if (fs.existsSync(path.join(legacyDir, "DbQuery.class"))) return legacyDir;
     throw new Error(`DbQuery 编译失败且无预编译副本（${javac}）：${(error.stderr || error.message || "").toString().slice(0, 400)}`);
   }
 }
@@ -503,17 +538,33 @@ function listConnections() {
 }
 
 function resolveConnection(name) {
-  const want = (name || "default").trim();
   const all = listConnections();
+  const names = all.map((c) => c.name).join(", ") || "(无)";
+  const want = String(name == null ? "" : name).trim();
+  // 没有"默认库"：忘传 connection 时绝不猜一个真库执行（2026-12-09 用户要求）。
+  if (!want) {
+    throw new Error(`缺少 connection 参数：必须显式指定连接名（可用：${names}）。本工具没有默认库。`);
+  }
+  if (want.toLowerCase() === "default") {
+    throw new Error(`连接名 "default" 已废弃：它曾固定指向一个库，容易误连。请显式指定具体连接名（可用：${names}）。`);
+  }
   const hit = all.find((c) => c.name === want);
   if (!hit) {
-    throw new Error(`未知连接 "${want}"。可用连接：${all.map((c) => c.name).join(", ") || "(无)"}。新增：在 ${DB_DIR} 放 <name>.json。`);
+    throw new Error(`未知连接 "${want}"。可用连接：${names}。新增：在 ${DB_DIR} 放 <name>.json。`);
   }
   if (hit.error) throw new Error(`连接 "${want}" 配置有问题：${hit.error}`);
   return hit;
 }
 
 // ── 查询执行 ─────────────────────────────────────────────────────────────────
+function driverStderrNote(stderr) {
+  return String(stderr || "")
+    .split("\n")
+    .filter((line) => line.trim() && !/^SLF4J/.test(line.trim()) && !/^StatusLogger/.test(line.trim()))
+    .join("\n")
+    .trim();
+}
+
 /**
  * 一次性 JVM 执行（daemon 不可用 / 方言不支持池化 时的兜底）。
  * P1-6：db_schema / db_search_columns 也复用它，不再"daemon 一挂、schema 能力全灭"。
@@ -535,7 +586,7 @@ function runOneShot(conn, driver, { sql, batch, rows, timeout, format }) {
     execFile(java, args, { encoding: "utf8", windowsHide: true, timeout: 150000, maxBuffer: 64 << 20 }, (error, stdout, stderr) => {
       fs.unlink(tmp, () => {});
       if (error) {
-        resolve({ error: (stderr || error.message || "").trim() });
+        resolve({ error: driverStderrNote(stderr) || (error.message || "").trim() });
         return;
       }
       let text = stdout || "(查询成功，无数据行返回)";
@@ -561,11 +612,7 @@ function runOneShot(conn, driver, { sql, batch, rows, timeout, format }) {
         }
       }
       // stderr 只保留真正的错误信息，过滤驱动自带的日志噪声（如 SLF4J 无 provider 警告）
-      const note = (stderr || "")
-        .split("\n")
-        .filter((line) => line.trim() && !/^SLF4J/.test(line.trim()) && !/^StatusLogger/.test(line.trim()))
-        .join("\n")
-        .trim();
+      const note = driverStderrNote(stderr);
       resolve({ text: text + (note ? "\n" + note : "") });
     });
   });
@@ -626,6 +673,9 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
     allowDestructive: conn.allowDestructive,
     connName: conn.name,
     backslashEscapes: mysqlBackslashEscapes(conn.dialect),
+    pgEscapeStrings: pgEscapeStringsFor(conn.dialect),
+    dollarQuotes: dollarQuotesFor(conn.dialect),
+    mysqlDoubleDash: mysqlDoubleDashFor(conn.dialect),
   });
   const isDdl = verdict.kind === "ddl" || verdict.kind === "destructive";
   const wCommit = String(confirm || "").toUpperCase() === "YES";
@@ -696,6 +746,7 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
     "--max-affected",
     String(cap),
   ];
+  if (Number.isFinite(timeout) && timeout > 0) args.push("--timeout", String(Math.floor(timeout)));
   if (!commit) args.push("--dry-run");
 
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "java.exe" : "java") : "java";
@@ -772,11 +823,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             description: "【首选】批量只读 SQL（≤20 条）：一次建连顺序执行，每条独立过只读守卫，单条失败只影响该块。要查 2 条以上就一律用这个。",
           },
           sql: { type: "string", description: "【仅在确实只有一条 SQL 时用】单条只读 SQL（建议带 LIMIT；多语句会被拒绝）" },
-          connection: { type: "string", description: "连接名，默认 default（见 db_connections）" },
+          connection: { type: "string", description: "连接名（必填；本工具没有默认库，先 db_connections 看可用连接）" },
           format: { type: "string", enum: ["table", "json"], default: "table", description: "table=Markdown 表格；json=JSON 数组" },
           maxRows: { type: "number", description: `返回行数上限，默认 ${MAX_ROWS_DEFAULT}（驱动层截断，两种格式都合法）` },
           timeout: { type: "number", description: "语句超时秒数，默认由驱动决定" },
         },
+        required: ["connection"],
       },
     },
     {
@@ -796,11 +848,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         type: "object",
         properties: {
           table: { type: "string", description: "表名（不区分大小写）" },
-          schema: { type: "string", description: "schema/owner（默认取连接配置的 database；达梦多 schema 同表名时必填）" },
-          connection: { type: "string", description: "连接名，默认 default" },
+          schema: { type: "string", description: "schema/owner（默认取连接配置的 database；SQL Server 未给时用登录默认 schema，通常 dbo）" },
+          connection: { type: "string", description: "连接名（必填；没有默认库）" },
           refresh: { type: "boolean", description: "跳过缓存强制刷新" },
         },
-        required: ["table"],
+        required: ["table", "connection"],
       },
     },
     {
@@ -812,27 +864,27 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         type: "object",
         properties: {
           table: { type: "string", description: "表名" },
-          schema: { type: "string", description: "schema/owner（默认取连接配置的 database）" },
-          connection: { type: "string", description: "连接名，默认 default" },
+          schema: { type: "string", description: "schema/owner（默认取连接配置的 database；SQL Server 未给时用登录默认 schema，通常 dbo）" },
+          connection: { type: "string", description: "连接名（必填；没有默认库）" },
           refresh: { type: "boolean", description: "跳过缓存强制刷新" },
         },
-        required: ["table"],
+        required: ["table", "connection"],
       },
     },
     {
       name: "db_explain",
       description:
-        "执行计划：把一条只读 SQL 包成方言对应的 EXPLAIN 返回（SQLite=EXPLAIN QUERY PLAN；MySQL/PG/达梦/ClickHouse/Trino/H2/Hive=EXPLAIN）。" +
-        "只读：不会执行原语句，也不会加 ANALYZE。Oracle/SQL Server/DB2 需两步，暂不封装，请用 db_query 手工执行。",
+        "执行计划：把一条只读 SQL 包成方言对应的 EXPLAIN 返回（SQLite=EXPLAIN QUERY PLAN；MySQL/PG/ClickHouse/Trino/H2/Hive=EXPLAIN）。" +
+        "只读：不会执行原语句，也不会加 ANALYZE。达梦 JDBC 不返回结果集；Oracle/SQL Server/DB2 需手工两步，暂不封装，请用数据库工具或 db_query 处理。",
       inputSchema: {
         type: "object",
         properties: {
           sql: { type: "string", description: "要分析的只读 SQL（单条）" },
-          connection: { type: "string", description: "连接名，默认 default" },
+          connection: { type: "string", description: "连接名（必填；没有默认库）" },
           maxRows: { type: "number", description: `计划行数上限，默认 ${MAX_ROWS_DEFAULT}` },
           timeout: { type: "number", description: "语句超时秒数，默认 60" },
         },
-        required: ["sql"],
+        required: ["sql", "connection"],
       },
     },
     {
@@ -843,9 +895,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         properties: {
           keyword: { type: "string", description: "列名关键字（模糊匹配，不区分大小写）" },
           schema: { type: "string", description: "schema/owner（默认取连接配置的 database）" },
-          connection: { type: "string", description: "连接名，默认 default" },
+          connection: { type: "string", description: "连接名（必填；没有默认库）" },
         },
-        required: ["keyword"],
+        required: ["keyword", "connection"],
       },
     },
     {
@@ -858,13 +910,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       inputSchema: {
         type: "object",
         properties: {
-          sql: { type: "string", description: "单条写语句（禁 DDL、禁多语句）" },
-          connection: { type: "string", description: "连接名（必须在该连接 json 里设 allowWrite: true）" },
+          sql: { type: "string", description: "单条写语句（禁多语句；DDL/破坏性是否允许由连接开关决定）" },
+          connection: { type: "string", description: "连接名（必填；且该连接 json 里要设 allowWrite: true）" },
           reason: { type: "string", description: "为什么要改（≥6 字，写入审计日志）" },
           confirm: { type: "string", description: '预演不传；确认提交传 "YES"' },
           maxAffected: { type: "number", description: "允许影响的最大行数，默认 1000（超出自动回滚）" },
+          timeout: { type: "number", description: "语句超时秒数，默认由驱动/连接决定" },
         },
-        required: ["sql", "reason"],
+        required: ["connection", "sql", "reason"],
       },
     },
   ],
@@ -1112,7 +1165,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // 被拒/参数不全的写尝试也要留痕（「每次写都记，含被拦」）
       auditLog({
         at: new Date().toISOString(),
-        connection: String(args.connection || "default"),
+        connection: String(args.connection || "(未指定)"),
         actor: ACTOR,
         sqlSha256: crypto.createHash("sha256").update(String(args.sql || "")).digest("hex"),
         sqlPreview: auditPreview(args.sql, null),

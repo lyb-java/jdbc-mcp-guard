@@ -38,12 +38,12 @@ for (const [name, rel] of JARS) {
 const db = path.join(HOME, "cli.db").replace(/\\/g, "/");
 fs.writeFileSync(path.join(CONN, "cli.json"), JSON.stringify({ database: { dialect: "sqlite", database: db, allowWrite: true, allowDdl: true } }, null, 2));
 
-function run(args) {
+function run(args, envExtra, timeoutMs) {
   try {
     const out = execFileSync(process.execPath, [CLI].concat(args), {
       encoding: "utf8",
-      timeout: 120000,
-      env: Object.assign({}, process.env, { JMG_HOME: HOME, JMG_NO_DAEMON: "1" }),
+      timeout: timeoutMs || 120000,
+      env: Object.assign({}, process.env, { JMG_HOME: HOME, JMG_NO_DAEMON: "1" }, envExtra || {}),
     });
     return { code: 0, out };
   } catch (e) {
@@ -78,6 +78,12 @@ try {
 
   const unk = run(["query", "--conn", "cli", "--sql", "SELECT 1", "--bogus", "x"]);
   check("未知参数被拒", unk.code === 2 && /未知参数/.test(unk.out), unk.out);
+
+  // 0.5.0 hardening：JMG_NO_DAEMON=0 时 CLI 输出完必须主动 shutdown 常驻 JVM，不能等到空闲回收。
+  const daemonRun = run(["query", "--conn", "cli", "--sql", "SELECT 3 AS ok"], { JMG_NO_DAEMON: "0" }, 30000);
+  check("JMG_NO_DAEMON=0 的 CLI 会自行退出", daemonRun.code === 0 && /(^|\D)3(\D|$)/.test(daemonRun.out), daemonRun.out);
+  const daemonFail = run(["query", "--conn", "cli", "--sql", "SELECT no_such_column_xyz"], { JMG_NO_DAEMON: "0" }, 30000);
+  check("JMG_NO_DAEMON=0 的错误查询也会自行退出", daemonFail.code === 1 && /no_such_column_xyz|SQL error|失败/i.test(daemonFail.out), daemonFail.out);
 } finally {
   try { fs.rmSync(HOME, { recursive: true, force: true }); } catch {}
 }

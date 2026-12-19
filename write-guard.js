@@ -16,6 +16,8 @@
  *     UPDATE t SET note='where'    → 字面量里的 where 骗过全表检查
  *   掩码后注释与字面量内容都变成空白（引号保留），WHERE / 多语句 / 禁词只认真实语法。
  *   顺带修掉三处反向误杀：值里的分号被当多语句、值里的 call/exec 被永久禁止。
+ * 2026-12-19：补 PostgreSQL 美元引号、MySQL 可执行注释 / -- 后无空白的减法语义，
+ *             都是在同一套掩码里处理，避免它们被用来藏 WHERE / 写关键字 / 文件 IO。
  *
  * 注意：DDL 在 MySQL / 达梦是隐式提交，ROLLBACK 无效。所以 DDL 的"预演"只能是
  *      静态校验（不执行），不能像 DML 那样"执行后回滚"。调用方必须区别处理。
@@ -71,8 +73,58 @@ function maskLiterals(sql, opts = {}) {
   let i = 0;
   while (i < src.length) {
     const ch = src[i];
+    // 0) PostgreSQL 美元引号 $$...$$ / $tag$...$tag$（只在方言允许时开启）。
+    //    tag 跟随 PostgreSQL 非引号标识符：Unicode 字母/下划线开头 + 字母/数字/下划线，
+    //    且前面紧贴标识符字符时不是引号（foo$tag$ 属于同一个标识符）。
+    if (opts.dollarQuotes === true && ch === "$") {
+      const tagChar = /[\p{L}\p{N}\p{M}_]/u;
+      const tagStart = /[\p{L}\p{M}_]/u;
+      const prev = i > 0 ? src[i - 1] : "";
+      const startsQuote = !prev || !/[\p{L}\p{N}\p{M}_$]/u.test(prev);
+      let j = i + 1;
+      while (j < src.length && tagChar.test(src[j])) j++;
+      const validTag = startsQuote && src[j] === "$" && (j === i + 1 || tagStart.test(src[i + 1]));
+      if (validTag) {
+        const tag = src.slice(i, j + 1);
+        out += " ".repeat(tag.length);
+        i = j + 1;
+        while (i < src.length && src.slice(i, i + tag.length) !== tag) {
+          out += src[i] === "\n" ? "\n" : " ";
+          i++;
+        }
+        if (i < src.length) {
+          out += " ".repeat(tag.length);
+          i += tag.length;
+        }
+        continue;
+      }
+    }
     // 1) 块注释 /* ... */（未闭合则吃到结尾）
     if (ch === "/" && src[i + 1] === "*") {
+      // MySQL 可执行注释 /*! ... */（以及 MariaDB 的 /*M! ... */）会被数据库执行，
+      // 不能按普通注释抹掉；剥掉标记后把内容当真实 SQL 递归掩码。
+      const mark = i + 2;
+      let exec = false;
+      let innerStart = mark;
+      if (src[mark] === "!") {
+        exec = true;
+        innerStart = mark + 1;
+      } else if (src[mark] === "M" && src[mark + 1] === "!") {
+        exec = true;
+        innerStart = mark + 2;
+      }
+      if (exec) {
+        let digits = 0;
+        while (innerStart < src.length && digits < 6 && /\d/.test(src[innerStart])) {
+          innerStart++;
+          digits++;
+        }
+        const end = src.indexOf("*/", innerStart);
+        const inner = end >= 0 ? src.slice(innerStart, end) : src.slice(innerStart);
+        out += " " + maskLiterals(inner, opts) + " ";
+        i = end >= 0 ? end + 2 : src.length;
+        continue;
+      }
       out += "  ";
       i += 2;
       while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
@@ -83,7 +135,12 @@ function maskLiterals(sql, opts = {}) {
       continue;
     }
     // 2) 行注释 -- 与 #（MySQL 族）——到行尾，换行保留
-    if ((ch === "-" && src[i + 1] === "-") || ch === "#") {
+    // MySQL 的 -- 只有后面跟空白/控制符/结尾时才是注释；--1 是减负号。
+    const doubleDash = ch === "-" && src[i + 1] === "-";
+    const dashNext = i + 2 < src.length ? src.charCodeAt(i + 2) : -1;
+    const mysqlDashOperator =
+      doubleDash && opts.mysqlDoubleDash === true && dashNext > 0x20 && dashNext !== 0x7f;
+    if ((doubleDash && !mysqlDashOperator) || ch === "#") {
       out += ch === "#" ? " " : "  ";
       i += ch === "#" ? 1 : 2;
       while (i < src.length && src[i] !== "\n") { out += " "; i++; }
@@ -91,11 +148,17 @@ function maskLiterals(sql, opts = {}) {
     }
     // 3) 字符串字面量 '...' / "..."：内容抹空白，引号保留；'' / "" 是转义
     if (ch === "'" || ch === '"') {
+      // PostgreSQL 标准 '...' 不转义反斜杠，但 E'...' 支持；按每个字面量决定。
+      let thisBackslash = backslashEscapes;
+      if (!thisBackslash && opts.pgEscapeStrings === true && ch === "'" && i > 0 && (src[i - 1] === "E" || src[i - 1] === "e")) {
+        const before = i > 1 ? src[i - 2] : "";
+        if (!before || !/[\p{L}\p{N}\p{M}_$]/u.test(before)) thisBackslash = true;
+      }
       out += ch;
       i++;
       while (i < src.length) {
         // 反斜杠转义：不处理会让字符串提前闭合，\' 后面的 WHERE 被当成真语法（P0-1 残留绕过）
-        if (backslashEscapes && src[i] === "\\") { out += "  "; i += 2; continue; }
+        if (thisBackslash && src[i] === "\\") { out += "  "; i += 2; continue; }
         if (src[i] === ch) {
           if (src[i + 1] === ch) { out += "  "; i += 2; continue; }
           out += ch;
@@ -127,12 +190,18 @@ function classifyStatement(sql, opts = {}) {
 /**
  * 校验写语句。
  * @param {string} sql
- * @param {{allowWrite?:boolean, allowDdl?:boolean, allowDestructive?:boolean, connName?:string}} perms
+ * @param {{allowWrite?:boolean, allowDdl?:boolean, allowDestructive?:boolean, connName?:string,
+ *          backslashEscapes?:boolean, pgEscapeStrings?:boolean, dollarQuotes?:boolean, mysqlDoubleDash?:boolean}} perms
  * @returns {{kind:"dml"|"ddl"|"destructive", first:string, body:string, masked:string}}
  * @throws {Error} 不满足权限或不合法时
  */
 function assertWriteSafe(sql, perms = {}) {
-  const masked = maskLiterals(sql, { backslashEscapes: perms.backslashEscapes }).replace(/;\s*$/, "");
+  const masked = maskLiterals(sql, {
+    backslashEscapes: perms.backslashEscapes,
+    pgEscapeStrings: perms.pgEscapeStrings === true,
+    dollarQuotes: perms.dollarQuotes === true,
+    mysqlDoubleDash: perms.mysqlDoubleDash === true,
+  }).replace(/;\s*$/, "");
   const body = stripComments(sql).replace(/;\s*$/, ""); // 原文（只去注释），仅用于返回/展示
   const first = (masked.match(/^[A-Za-z]+/) || [""])[0].toLowerCase();
 

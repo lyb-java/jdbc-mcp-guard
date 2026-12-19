@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 — 2026-12-19
+
+- **Breaking (safety)**: there is **no default connection** any more. `db_query` / `db_execute` / `db_schema` / `db_indexes` / `db_explain` / `db_search_columns` require an explicit `connection`; a missing name and the literal name `default` are both rejected with the list of available connections. Previously a forgotten `connection` silently resolved to `default.json`, i.e. an unrelated database got queried (and, if writable, written).
+- **CLI**: `query` / `exec` now require `--conn` / `--connection` (exit code 2) instead of falling back to `default`.
+- **Fix (live-tested against SQL Server 1433 / weldjoin_hd_dev)**: `db_schema`, `db_search_columns` and `db_indexes` returned 0 rows on SQL Server because the connection's database name was used as `TABLE_SCHEMA` (and `OBJECT_ID('db.table')` is always NULL). They now default to the login's schema (`SCHEMA_NAME()`, usually `dbo`) unless `schema` is given, and `MS_Description` is joined through the real schema-qualified object id.
+- **Cache**: schema cache key version bumped to `v2`, so the empty SQL Server results cached by 0.4.0 are not reused.
+- **Security hardening (2026-12-19)**: MySQL-family aliases (`tidb` / `oceanbase` / `starrocks` / `doris` / `goldendb`) now use the same backslash-escape masking as `mysql` (fixes a WHERE-check bypass). PostgreSQL dollar-quoted strings (`$$...$$`, Unicode `$tag$`), PostgreSQL `E'...'` backslash escape strings, MySQL/MariaDB executable comments (`/*! ... */`, `/*M! ... */`) and MySQL's `--` whitespace/control rule are handled by the masker. Read-only paths now reject generic `SELECT ... INTO` and executable-comment file I/O.
+- **Fix (config)**: `drivers.json` is read from `$JMG_HOME/drivers.json` as documented (legacy `$JMG_HOME/connections/drivers.json` is accepted as a fallback). Previously `aliases`, `repos`, `autoDownload:false` and `checksums` configured at the documented path were silently ignored.
+- **Fix (daemon/CLI)**: a JVM that exits during boot now rejects immediately instead of waiting 60 s; single-query SQL errors from the daemon path return `isError:true` like the one-shot path; **a failed daemon write is returned directly and is never retried via a one-shot JVM** (prevents duplicate writes); daemon write exceptions roll back explicitly; Java request unescaping / JSON escaping preserve backslashes and control characters; `--timeout` is forwarded on the one-shot write path and exposed in `db_execute` schema; the PostgreSQL schema-comment join now includes the schema name; `CLI` with `JMG_NO_DAEMON=0` shuts down its JVM and exits (including error results).
+- **Performance**: daemon URL selection now normalizes documented dialect aliases (`sqlserver`, `sqlite3`, `tidb`, `kingbase`, `hive2`, ...) so they keep the resident-JVM fast path instead of falling back to a one-shot JVM every query; added Presto/Hive templates.
+- **Tests**: regression suite **91 assertions** (was 61), CLI **9** (was 7).
+
 ## 0.4.0 — 2026-11-20
 
 - **Fix (live-tested against DM8 / MySQL / SQL Server)**: DM rejected the `REF` alias (renamed to `REF_TABLE`); SQL Server `db_schema` failed on `sql_variant` (`MS_Description` is now cast to `nvarchar(4000)`); dialect errors are no longer cached for 10 minutes; DM `db_explain` returns an explicit explanation instead of an empty plan.

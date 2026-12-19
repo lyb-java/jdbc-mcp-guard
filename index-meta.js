@@ -97,7 +97,12 @@ function buildIndexSql(meta, table, schema) {
     };
   }
   if (fam === "mssql") {
-    const obj = q(sc ? sc + "." + t : t);
+    // 同 schema-cache：连接里的 database 是库名而不是 schema；未显式给 schema 时用默认 schema（dbo）。
+    // 原先 OBJECT_ID('weldjoin_hd_dev.dc_xxx') 恒为 NULL → db_indexes 在 SQL Server 上永远 0 行。
+    const sch = String(schema || "").trim();
+    const objExpr = sch
+      ? `OBJECT_ID(QUOTENAME('${q(sch)}') + '.' + QUOTENAME('${q(t)}'))`
+      : `OBJECT_ID(QUOTENAME(SCHEMA_NAME()) + '.' + QUOTENAME('${q(t)}'))`;
     return {
       sql:
         "SELECT i.name AS NAME, CASE WHEN i.is_primary_key=1 THEN 'PRIMARY' WHEN i.is_unique=1 THEN 'UNIQUE' ELSE 'INDEX' END AS KIND, " +
@@ -105,13 +110,13 @@ function buildIndexSql(meta, table, schema) {
         "FROM sys.indexes i " +
         "JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id AND ic.is_included_column=0 " +
         "JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id " +
-        `WHERE i.object_id=OBJECT_ID('${obj}') ` +
+        `WHERE i.object_id=${objExpr} ` +
         "UNION ALL " +
         "SELECT fk.name, 'FOREIGN', pc.name, OBJECT_NAME(fk.referenced_object_id), fkc.constraint_column_id " +
         "FROM sys.foreign_keys fk " +
         "JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id=fk.object_id " +
         "JOIN sys.columns pc ON pc.object_id=fkc.parent_object_id AND pc.column_id=fkc.parent_column_id " +
-        `WHERE fk.parent_object_id=OBJECT_ID('${obj}') ORDER BY 1, 5`,
+        `WHERE fk.parent_object_id=${objExpr} ORDER BY 1, 5`,
     };
   }
   if (fam === "db2") {

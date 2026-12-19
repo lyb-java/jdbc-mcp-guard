@@ -64,5 +64,5 @@ jdbc-mcp-guard is a standard **stdio** MCP server: if the client can start a pro
 ## Tips
 
 - Use `JMG_HOME` to keep credentials out of the repo checkout.
-- Put a **read-only** connection as `default.json`; add a separate writable connection only for the database you actually want the agent to modify.
+- Put **read-only** connections for day-to-day reading; add a separate writable connection only for the database you actually want the agent to modify. There is no `default` connection — every tool call names the one it uses.
 - Check `db_connections` after connecting: it shows every connection and whether it is read-only or writable.

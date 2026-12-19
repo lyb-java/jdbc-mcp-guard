@@ -1,18 +1,19 @@
 # Roadmap
 
-## 0.2.0 (current)
+## 0.5.0 (current)
 
-- Schema + column-search SQL for **DB2, ClickHouse, Trino/Presto, H2** (10 dialect families in total).
-- Docker image (`Dockerfile`, Node 20 + JRE 17).
-- Packaged-install smoke test (`npm run test:pack`).
-- 55-assertion regression suite.
+- No implicit default connection (breaking safety change); SQL Server schema/index metadata fixes.
+- Guard hardening: MySQL-family alias escape rules, PostgreSQL dollar-quoted strings, executable-comment handling, read-only `SELECT ... INTO` rejection.
+- Daemon/CLI reliability: boot fail-fast, single-query `isError`, write rollback, safe JSON escaping, resident-JVM fast path for dialect aliases.
+- Automated suites: **91 assertions** (`npm test`, SQLite + H2) and **9 CLI assertions** (`npm run test:cli`).
+- Docker image, packaged-install smoke test (`npm run test:pack`) and release automation remain in the repo.
 
-## 0.3 candidates
+## Next (production-grade gates)
 
 - **English i18n** — user-facing messages are currently Chinese; add a message catalog and `JMG_LANG`.
 - **HTTP/SSE transport** with token auth, for remote/team deployments.
-- Integration tests against real database containers (MySQL, PostgreSQL, DM8) in CI.
-- Release automation: npm publish + Docker image + GitHub Release on tag.
+- **Real-database integration matrix** in CI (MySQL/TiDB, PostgreSQL, SQL Server, DM8, Oracle, DB2, ClickHouse) — still missing; SQLite + H2 alone are not enough for a production-grade claim.
+- Broader SQL guard coverage (side-effecting functions, row-locking clauses, procedural bodies) and/or an optional AST parser for writable connections.
 - Statement-level cancel on timeout (abort the JDBC statement, not just the MCP request).
 
 ## Non-goals

@@ -10,6 +10,7 @@ const path = require("path");
 
 // CLI 默认不启常驻 JVM：跑完即退出（需要常驻时设 JMG_NO_DAEMON=0）
 if (process.env.JMG_NO_DAEMON === undefined) process.env.JMG_NO_DAEMON = "1";
+const { runner } = require("./java-runner.js");
 
 const argv = process.argv.slice(2);
 
@@ -20,7 +21,7 @@ function usage() {
     "  jdbc-mcp-guard                      启动 MCP stdio server",
     "  jdbc-mcp-guard connections          列出连接与写权限",
     '  jdbc-mcp-guard query --sql "..."    只读查询（--file <path> 从文件读）',
-    "                  [--conn X]（别名 --connection） [--format table|json] [--max-rows 200] [--timeout 30]",
+    "                  --conn X（必填，别名 --connection；没有默认库） [--format table|json] [--max-rows 200] [--timeout 30]",
     '  jdbc-mcp-guard exec  --sql "..." --reason "..."   写操作（默认预演）',
     "                  [--conn X] [--confirm YES] [--max-affected 1000] [--timeout 120]",
     "",
@@ -51,7 +52,10 @@ function fail(msg, code) {
 function render(res) {
   const content = (res && res.content) || [];
   const text = content.map((c) => c.text || "").join("\n").trim();
-  if (res && res.isError) fail(text || "执行失败");
+  if (res && res.isError) {
+    runner.shutdown();
+    fail(text || "执行失败");
+  }
   if (text) console.log(text);
 }
 
@@ -92,7 +96,12 @@ function render(res) {
       ? opts.conn
       : typeof opts.connection === "string"
         ? opts.connection
-        : "default";
+        : "";
+  if (!connection) {
+    const { listConnections } = require("./server.js");
+    const names = listConnections().map((c) => c.name);
+    fail("缺少 --conn：必须显式指定连接名（没有默认库）。可用：" + (names.join(", ") || "(无连接)"), 2);
+  }
   const allowed =
     cmd === "query"
       ? ["sql", "file", "conn", "connection", "format", "max-rows", "timeout"]
@@ -114,6 +123,7 @@ function render(res) {
       timeout: opts.timeout ? Number(opts.timeout) : undefined,
     });
     render(res);
+    runner.shutdown();
     return;
   }
 
@@ -129,4 +139,8 @@ function render(res) {
     timeout: opts.timeout ? Number(opts.timeout) : undefined,
   });
   render(res);
-})().catch((e) => fail(e.message));
+  runner.shutdown();
+})().catch((e) => {
+  try { runner.shutdown(); } catch { /* 退出失败不掩盖原始错误 */ }
+  fail(e.message);
+});

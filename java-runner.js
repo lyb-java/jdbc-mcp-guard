@@ -62,6 +62,7 @@ class Daemon {
     this.spawnPromise = null;
     this.stderrTail = "";
     this.lastUsed = Date.now();
+    this.bootTimer = null;
   }
 
   async ensure() {
@@ -164,9 +165,17 @@ class Daemon {
         if (!line) continue;
         if (line.includes("\"ready\":true")) {
           this.ready = true;
+          if (this.bootTimer) {
+            clearTimeout(this.bootTimer);
+            this.bootTimer = null;
+          }
           if (this.bootResolver) {
-            this.bootResolver();
+            const resolve = this.bootResolver;
             this.bootResolver = null;
+            this.bootReject = null;
+            resolve();
+          } else {
+            this.bootReject = null;
           }
           continue;
         }
@@ -190,9 +199,24 @@ class Daemon {
     });
     child.on("error", (e) => this._failBoot(child, e));
     child.on("exit", (code) => {
-      if (this.proc === child) {
-        this.proc = null;
-        this.ready = false;
+      // 旧进程残留的 exit 不得影响已经替换上来的新进程（包括它的 pending 请求）。
+      if (this.proc !== child) return;
+      const wasReady = this.ready;
+      this.proc = null;
+      this.ready = false;
+      if (!wasReady) {
+        // JVM 起得来却立即退出（缺主类/版本不符/崩溃）时，启动 Promise 必须立刻失败，
+        // 否则调用方要白白等到 60 秒的 boot timeout。
+        const reject = this.bootReject;
+        this.bootResolver = null;
+        this.bootReject = null;
+        if (this.bootTimer) {
+          clearTimeout(this.bootTimer);
+          this.bootTimer = null;
+        }
+        if (reject) {
+          reject(new Error("daemon 启动失败（进程退出 exit " + code + "）" + this._stderrSummary()));
+        }
       }
       this._rejectAll(code ? "daemon 进程退出（exit " + code + "）" + this._stderrSummary() : "daemon 进程退出");
     });
@@ -200,11 +224,13 @@ class Daemon {
     return new Promise((resolve, reject) => {
       this.bootResolver = resolve;
       this.bootReject = reject;
-      const t = setTimeout(() => {
+      this.bootTimer = setTimeout(() => {
+        this.bootTimer = null;
         if (!this.ready) {
+          const pendingReject = this.bootReject;
           this.bootResolver = null;
           this.bootReject = null;
-          reject(new Error("daemon 启动超时（60s）：java 未就绪" + this._stderrSummary()));
+          if (pendingReject) pendingReject(new Error("daemon 启动超时（60s）：java 未就绪" + this._stderrSummary()));
           try {
             child.kill();
           } catch {
@@ -212,7 +238,7 @@ class Daemon {
           }
         }
       }, BOOT_TIMEOUT_MS);
-      if (t.unref) t.unref();
+      if (this.bootTimer.unref) this.bootTimer.unref();
     });
   }
 
@@ -230,6 +256,10 @@ class Daemon {
     if (this.proc === child) {
       this.proc = null;
       this.ready = false;
+    }
+    if (this.bootTimer) {
+      clearTimeout(this.bootTimer);
+      this.bootTimer = null;
     }
     this._rejectAll("daemon 异常：" + error.message);
     const reject = this.bootReject;

@@ -288,6 +288,15 @@ public class DbQueryDaemon {
                     c.commit();
                     return "{\"id\":" + id + ",\"ok\":true,\"affected\":" + affected + ",\"committed\":true}";
                 }
+            } catch (Exception e) {
+                // 异常路径必须显式回滚：否则下面 setAutoCommit(true) 可能提交活动事务，
+                // 或者把带未结事务的连接还回池子。
+                try {
+                    c.rollback();
+                } catch (Exception ignore) {
+                    /* 连接已坏时忽略，后续 finally 会把状态尽力恢复 */
+                }
+                throw e;
             } finally {
                 try {
                     c.setAutoCommit(prevAuto);
@@ -445,12 +454,64 @@ public class DbQueryDaemon {
     }
 
     private static String escape(String s) {
-        if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+      if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '"': sb.append("\\\""); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private static String unescape(String s) {
         if (s == null) return null;
-        return s.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t");
+        // 单遍解码，不能先 replace("\\\\","\\") 再 replace("\\n","\n")：
+        // 那样 SQL 里的字面量 C:\new 会先变成 C:\n（带反斜杠的 n）再被当成换行，原值被改写。
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != '\\' || i + 1 >= s.length()) {
+                sb.append(c);
+                continue;
+            }
+            char n = s.charAt(++i);
+            switch (n) {
+                case '"': sb.append('"'); break;
+                case '\\': sb.append('\\'); break;
+                case '/': sb.append('/'); break;
+                case 'b': sb.append('\b'); break;
+                case 'f': sb.append('\f'); break;
+                case 'n': sb.append('\n'); break;
+                case 'r': sb.append('\r'); break;
+                case 't': sb.append('\t'); break;
+                case 'u':
+                    if (i + 4 < s.length()) {
+                        try {
+                            sb.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
+                            i += 4;
+                        } catch (NumberFormatException e) {
+                            sb.append('u');
+                        }
+                    } else {
+                        sb.append('u');
+                    }
+                    break;
+                default:
+                    // JSON.stringify 只会发合法转义；未知转义保守按字面保留反斜杠后的字符。
+                    sb.append(n);
+            }
+        }
+        return sb.toString();
     }
 }

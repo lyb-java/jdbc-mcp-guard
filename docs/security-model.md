@@ -72,13 +72,15 @@ This catches the "`WHERE 1=1`" class of mistakes even when a `WHERE` is present.
 ## Known limitations
 
 - The gate is a **lexer-level** checker, not a SQL parser. It is deliberately conservative: false rejections are acceptable, false accepts are not. Do not treat it as a replacement for database permissions or a read-only replica.
-- Dialect comment forms that are executable (MySQL `/*! ... */`) are treated as comments by the masker, which can only cause a *rejection*, never an unwanted execution.
+- The masker handles standard single/double-quoted literals, PostgreSQL dollar-quoted strings (`$$...$$`, `$tag$...$tag$`, including Unicode tags), PostgreSQL `E'...'` escape strings, MySQL/MariaDB executable comments (`/*! ... */`, `/*M! ... */`), and MySQL's rule that `--` starts a comment only when followed by whitespace/control or end-of-line. Executable-comment bodies and dollar-quoted strings are treated as SQL/literals respectively, so they cannot hide `WHERE`, `OUTFILE`, or write keywords.
+- Read-only paths reject file-I/O markers and `SELECT ... INTO` (table/file/session variable). They do **not** interpret side-effecting functions called from `SELECT` (for example `pg_sleep`, `nextval`, `set_config`, advisory locks) or row-locking clauses such as `SELECT ... FOR UPDATE`; use a read-only database account/replica for a hard guarantee.
 - Procedural bodies (`BEGIN ... END`) are not supported; `CALL` / `EXEC` are always rejected.
+- Vendor-specific alternative quoting forms not listed above (for example Oracle `q'[...]'`) and procedural languages are outside this lexer; keep writable permissions off for dialects that depend on them, or put a real SQL parser in front.
 - The audit is local, append-only and best-effort: if the disk is unwritable, the error is reported in the tool result but the write is not blocked. Ship the audit file to a log collector if you need compliance-grade retention.
 
 ## Recommended setup
 
-1. `default.json` → read-only account.
+1. A read-only connection (e.g. `app-ro.json`) for day-to-day reading — there is no implicit default, every call names its connection.
 2. One writable connection per database you actually let the agent modify, with `allowWrite:true` only.
 3. `maxAffected` as low as your workflow allows.
 4. Review `audit.jsonl` (or ship it) — rejected entries are the interesting ones.

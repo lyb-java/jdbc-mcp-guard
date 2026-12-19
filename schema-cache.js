@@ -70,15 +70,20 @@ function buildSchemaSql(meta, table, schema) {
     };
   }
   if (fam === "mssql") {
-    const t = q(rawTable.toUpperCase());
-    const sc = q(rawSchema.toUpperCase());
+    // SQL Server 的 schema 不是库名：连接配置里的 database 是 DB 名（如 weldjoin_hd_dev），
+    // 拿来当 TABLE_SCHEMA 会永远 0 行（2026-12-09 修：mssql 下 db_schema 全空）。
+    // 未显式给 schema 时用当前登录的默认 schema（sa 通常是 dbo）。
+    const t = q(rawTable);
+    const sc = String(schema || "").trim();
+    const schemaCond = sc ? `c.TABLE_SCHEMA = '${q(sc)}'` : "c.TABLE_SCHEMA = SCHEMA_NAME()";
     return {
       sql:
         "SELECT c.COLUMN_NAME AS NAME, c.DATA_TYPE AS TYPE, c.IS_NULLABLE AS NULLABLE, " +
         "COALESCE(CAST(ep.value AS NVARCHAR(4000)), '') AS REMARK FROM INFORMATION_SCHEMA.COLUMNS c " +
-        "LEFT JOIN sys.extended_properties ep ON ep.major_id = OBJECT_ID(c.TABLE_NAME) " +
+        "LEFT JOIN sys.extended_properties ep ON ep.class = 1 " +
+        "AND ep.major_id = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)) " +
         "AND ep.minor_id = c.ORDINAL_POSITION AND ep.name = 'MS_Description' " +
-        `WHERE c.TABLE_NAME = '${t}' AND c.TABLE_SCHEMA = '${sc}' ORDER BY c.ORDINAL_POSITION`,
+        `WHERE c.TABLE_NAME = '${t}' AND ${schemaCond} ORDER BY c.ORDINAL_POSITION`,
     };
   }
   if (fam === "postgresql") {
@@ -88,7 +93,7 @@ function buildSchemaSql(meta, table, schema) {
       sql:
         "SELECT c.column_name AS name, c.data_type AS type, c.is_nullable AS nullable, " +
         "COALESCE(pgd.description, '') AS remark FROM information_schema.columns c " +
-        "LEFT JOIN pg_catalog.pg_statio_all_tables st ON st.relname = c.table_name " +
+        "LEFT JOIN pg_catalog.pg_statio_all_tables st ON st.schemaname = c.table_schema AND st.relname = c.table_name " +
         "LEFT JOIN pg_catalog.pg_description pgd ON pgd.objoid = st.relid AND pgd.objsubid = c.ordinal_position " +
         `WHERE c.table_name = '${t}' AND c.table_schema = '${sc}' ORDER BY c.ordinal_position`,
     };
@@ -168,8 +173,10 @@ function buildSearchSql(meta, keyword, schema) {
     return { sql: `SELECT TABLE_NAME AS TAB, COLUMN_NAME AS COL, COLUMN_TYPE AS TYPE FROM information_schema.COLUMNS WHERE UPPER(COLUMN_NAME) LIKE '%${k}%' AND TABLE_SCHEMA = '${sc}' ORDER BY TABLE_NAME, ORDINAL_POSITION` };
   }
   if (fam === "mssql") {
-    const sc = q(rawSchema.toUpperCase());
-    return { sql: `SELECT TABLE_NAME AS TAB, COLUMN_NAME AS COL, DATA_TYPE AS TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE UPPER(COLUMN_NAME) LIKE '%${k}%' AND TABLE_SCHEMA = '${sc}' ORDER BY TABLE_NAME, ORDINAL_POSITION` };
+    // 同上：库名不能当 schema，否则全库搜列恒为空。
+    const sc = String(schema || "").trim();
+    const schemaCond = sc ? `TABLE_SCHEMA = '${q(sc)}'` : "TABLE_SCHEMA = SCHEMA_NAME()";
+    return { sql: `SELECT TABLE_NAME AS TAB, COLUMN_NAME AS COL, DATA_TYPE AS TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE UPPER(COLUMN_NAME) LIKE '%${k}%' AND ${schemaCond} ORDER BY TABLE_NAME, ORDINAL_POSITION` };
   }
   if (fam === "postgresql") {
     const sc = q(rawSchema);
@@ -202,8 +209,14 @@ function buildSearchSql(meta, keyword, schema) {
 }
 
 // ── 缓存：进程内 Map + 磁盘 JSON（跨会话复用）────────────────────────────────
+// v2：2026-12-09 修了"SQL Server 把库名当 schema"的解析 bug，旧缓存（空结果）一律作废。
+const CACHE_VERSION = 2;
 function keyOf(connName, dialect, table) {
-  return connName + "|" + dialect + "|" + String(table).toUpperCase();
+  return "v" + CACHE_VERSION + "|" + connName + "|" + dialect + "|" + String(table).toUpperCase();
+}
+
+function inConn(key, connName) {
+  return key.split("|")[1] === connName;
 }
 
 function cacheGet(key) {
@@ -233,12 +246,12 @@ function cacheSet(key, val) {
 function cacheClear(connName) {
   let n = 0;
   for (const k of [...mem.keys()]) {
-    if (!connName || k.startsWith(connName + "|")) { mem.delete(k); n++; }
+    if (!connName || inConn(k, connName)) { mem.delete(k); n++; }
   }
   try {
     for (const f of fs.readdirSync(CACHE_DIR)) {
       const key = decodeURIComponent(f.replace(/\.json$/, ""));
-      if (!connName || key.startsWith(connName + "|")) { fs.unlinkSync(path.join(CACHE_DIR, f)); n++; }
+      if (!connName || inConn(key, connName)) { fs.unlinkSync(path.join(CACHE_DIR, f)); n++; }
     }
   } catch { /* ignore */ }
   return n;

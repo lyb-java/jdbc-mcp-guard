@@ -71,13 +71,13 @@ cd jdbc-mcp-guard
 npm install
 ```
 
-Create a connection file (one file per connection):
+Create a connection file (one file per connection). There is **no default connection**: every tool call must name one explicitly (`connection`), and the name `default` is rejected — a forgotten connection used to fall back to whatever `default.json` pointed at:
 
 ```bash
 mkdir -p ~/.jdbc-mcp-guard/connections
 ```
 
-`~/.jdbc-mcp-guard/connections/default.json`:
+`~/.jdbc-mcp-guard/connections/<name>.json` (the file name *is* the connection name, e.g. `app.json`):
 
 ```json
 {
@@ -136,7 +136,7 @@ See [examples/](examples/) for more connection templates (MySQL, DM8, Oracle, cu
 | `db_dialects` | List supported dialects, driver mapping and the live JVM pool. |
 | `db_schema` | Table columns / types / nullability / comments (DM, MySQL, PG, MSSQL, Oracle, SQLite). |
 | `db_indexes` | Primary / unique / foreign keys and indexes, one row per column (SQLite, MySQL, PG, DM, Oracle, MSSQL, DB2, ClickHouse). |
-| `db_explain` | Execution plan for a read-only statement (SQLite `EXPLAIN QUERY PLAN`; MySQL/PG/DM/ClickHouse/Trino/H2 `EXPLAIN`). Never runs the statement. |
+| `db_explain` | Execution plan for a read-only statement (SQLite `EXPLAIN QUERY PLAN`; MySQL/PG/ClickHouse/Trino/H2/Hive use `EXPLAIN`). Never runs the statement. DM is unavailable because its JDBC driver returns no result set. |
 | `db_search_columns` | Find which table contains a column name (same six families). |
 
 ## CLI (for agents without MCP, or for humans)
@@ -148,7 +148,7 @@ Every safety rule is enforced in the same code path — the CLI is not a bypass.
 npx jdbc-mcp-guard connections
 
 # read-only query
-npx jdbc-mcp-guard query --conn default --sql "SELECT * FROM users LIMIT 5"
+npx jdbc-mcp-guard query --conn app --sql "SELECT * FROM users LIMIT 5"
 
 # write: dry-run first (default), then commit
 npx jdbc-mcp-guard exec --conn app --sql "UPDATE t SET x=1 WHERE id=2" --reason "fix bad row"
@@ -218,7 +218,7 @@ Drivers are resolved in this order:
 
 ```bash
 npm install
-npm test        # 50 assertions, SQLite + H2, no external database needed
+npm test        # 91 assertions, SQLite + H2, no external database needed
 ```
 
 The regression suite spins up the MCP server over stdio, exercises every guard tier and cleans up after itself. It uses the prebuilt bridge jar (no JDK needed) and downloads the SQLite/H2 drivers once (`$JMG_HOME/drivers`). Rebuild the bridge with `npm run build:java` (JDK 17+) after changing the Java sources.
