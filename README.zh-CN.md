@@ -14,7 +14,9 @@
 ## 30 秒看懂
 
 ```bash
-npm i -g jdbc-mcp-guard          # 或 npx jdbc-mcp-guard
+# 未发布到 npm 前，先用 GitHub Release 的预构建包（或从源码 npm link）
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz
+# 发布到 npm 后可直接：npm i -g jdbc-mcp-guard  或  npx jdbc-mcp-guard
 
 # 1) 不带 WHERE 的写：在碰到数据库之前就被拒绝
 $ jdbc-mcp-guard exec --conn demo --sql "UPDATE tasks SET done=1" --reason "批量修复"

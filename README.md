@@ -16,7 +16,8 @@ Works with any JDBC driver: **Dameng (DM8), MySQL / MariaDB / TiDB / OceanBase /
 ## 30 seconds
 
 ```bash
-npm i -g jdbc-mcp-guard          # or: npx jdbc-mcp-guard
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz
+# (or `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` once the package is published on npm)
 
 # 1) a write without WHERE — refused before it reaches the database
 $ jdbc-mcp-guard exec --conn demo --sql "UPDATE tasks SET done=1" --reason "bulk fix"
