@@ -79,7 +79,7 @@ function loadRawConn(meta) {
   try { return JSON.parse(fs.readFileSync(meta.file, "utf8")); } catch { return null; }
 }
 
-function target(meta, driver) {
+function target(meta, driver, resolvedPassword) {
   const raw = loadRawConn(meta);
   const db = raw && raw.database ? raw.database : raw || {};
   const jdbc = buildJdbcUrl(meta, db);
@@ -88,7 +88,9 @@ function target(meta, driver) {
     url: jdbc.url,
     driver: jdbc.driver,
     user: db.user || "",
-    password: db.password || "",
+    // For passwordRef connections the server resolves the secret from the
+    // credential bridge; otherwise keep the legacy plaintext-file path.
+    password: resolvedPassword !== undefined ? resolvedPassword : db.password || "",
     classpath: [bridgeJarPath() || path.join(JMG_HOME, "cache", "daemon-classes"), ...driver.jars].join(path.delimiter),
   };
 }
@@ -127,9 +129,9 @@ function daemonDisabled() {
   return process.env.JMG_NO_DAEMON === "1";
 }
 
-async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, format }) {
+async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, format, resolvedPassword }) {
   if (daemonDisabled()) return null;
-  const t = target(meta, driver);
+  const t = target(meta, driver, resolvedPassword);
   if (!t) return null;
   const isBatch = Boolean(sqls && sqls.length);
   const list = isBatch ? sqls : [sql];
@@ -158,9 +160,9 @@ async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, forma
   return { text: parts.join("\n\n") };
 }
 
-async function tryDaemonWrite(meta, driver, { sql, dryRun, maxAffected, timeout }) {
+async function tryDaemonWrite(meta, driver, { sql, dryRun, maxAffected, timeout, resolvedPassword }) {
   if (daemonDisabled()) return null;
-  const t = target(meta, driver);
+  const t = target(meta, driver, resolvedPassword);
   if (!t) return null;
   let r;
   try {

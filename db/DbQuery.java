@@ -1,4 +1,6 @@
 import java.io.File;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.Connection;
@@ -104,6 +106,7 @@ public class DbQuery {
             System.out.println("Universal Database Query CLI (read-only by default)");
             System.out.println("Usage: DbQuery \"<SQL>\" [--json] [--config <path>] [--file <sqlPath>] [--output <path>]");
             System.out.println("                 [--url <jdbc:...>] [--driver <class>] [--timeout <sec>] [--max-rows <n>]");
+            System.out.println("                 [--password-stdin]   从 stdin 首行读取密码（覆盖配置中的 password；不落盘/不进 argv）");
             System.out.println("       DbQuery ... --multi                            批量只读：SQL 文件里用 --@@BATCH_SPLIT@@-- 分隔多条");
             System.out.println("       DbQuery ... --write [--dry-run] [--max-affected <n>]   写模式：事务 + 影响行数上限，--dry-run 执行后回滚");
             System.out.println("Dialects: dm, mysql/mariadb/tidb/oceanbase/starrocks/doris/goldendb,");
@@ -125,6 +128,7 @@ public class DbQuery {
         boolean multiMode = false;
         boolean dryRun = false;
         int maxAffected = 0;
+        boolean passwordFromStdin = false;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -152,6 +156,8 @@ public class DbQuery {
                 dryRun = true;
             } else if ("--max-affected".equalsIgnoreCase(arg) && i + 1 < args.length) {
                 maxAffected = parseInt(args[++i], 0);
+            } else if ("--password-stdin".equalsIgnoreCase(arg)) {
+                passwordFromStdin = true;
             } else {
                 if (sqlBuilder.length() > 0) sqlBuilder.append(" ");
                 sqlBuilder.append(arg);
@@ -198,6 +204,11 @@ public class DbQuery {
             String database = extractJsonValue(configContent, "database");
             String user = extractJsonValue(configContent, "user");
             String password = extractJsonValue(configContent, "password");
+            if (passwordFromStdin) {
+                BufferedReader stdinReader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+                String fromStdin = stdinReader.readLine();
+                password = fromStdin == null ? "" : fromStdin;
+            }
             String cfgUrl = extractJsonValue(configContent, "url");
             String cfgDriver = extractJsonValue(configContent, "driverClass");
             String cfgTimeout = extractJsonValue(configContent, "queryTimeout");

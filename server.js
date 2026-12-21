@@ -25,7 +25,7 @@
 const { Server } = require("@modelcontextprotocol/sdk/server/index.js");
 const { StdioServerTransport } = require("@modelcontextprotocol/sdk/server/stdio.js");
 const { CallToolRequestSchema, ListToolsRequestSchema } = require("@modelcontextprotocol/sdk/types.js");
-const { execFile, execFileSync } = require("child_process");
+const { execFile, execFileSync, spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -37,6 +37,7 @@ const { assertWriteSafe, classifyStatement, maskLiterals, FILE_IO } = require(".
 const { bridgeJarPath } = require("./java-bridge.js");
 const { buildIndexSql } = require("./index-meta.js");
 const { buildExplainSql } = require("./explain.js");
+const credentialBridge = require("./credential-bridge.js");
 
 const HOME = os.homedir();
 const JMG_HOME = process.env.JMG_HOME || path.join(HOME, ".jdbc-mcp-guard");
@@ -500,6 +501,12 @@ function readConnectionMeta(file) {
   const raw = loadJson(file);
   if (!raw) return { error: "配置文件不是合法 JSON" };
   const db = raw.database || raw;
+  const parsedRef = credentialBridge.parsePasswordRef(db);
+  if (!parsedRef.ok) return { error: parsedRef.error };
+  const hasPlainPassword = Boolean(db.password);
+  if (parsedRef.ref && hasPlainPassword) {
+    return { error: "password 与 passwordRef 只能配置一个（passwordRef 是凭证桥引用的可选方式）" };
+  }
   return {
     dialect: (db.dialect || "dm").toLowerCase(),
     host: db.host || "",
@@ -507,7 +514,8 @@ function readConnectionMeta(file) {
     database: db.database || "",
     user: db.user || "",
     description: String(db.description || db.desc || "").slice(0, 160),
-    hasPassword: Boolean(db.password),
+    hasPassword: hasPlainPassword || Boolean(parsedRef.ref),
+    passwordSource: parsedRef.ref ? "凭证桥:" + parsedRef.ref.entry : hasPlainPassword ? "配置文件" : "无",
     url: db.url || "",
     driverClass: db.driverClass || "",
     driverJar: db.driverJar || "",
@@ -556,6 +564,33 @@ function resolveConnection(name) {
   return hit;
 }
 
+/**
+ * Resolve the password source for one DB operation.
+ * - legacy plaintext config: returns { hasRef:false } so existing paths read the config file
+ * - passwordRef config: asks the local credential bridge just-in-time; the
+ *   returned string is only forwarded to the JDBC bridge over stdin.
+ */
+async function connectionSecret(conn) {
+  const raw = loadJson(conn.file);
+  if (!raw) throw new Error(`连接 "${conn.name}" 配置文件不是合法 JSON`);
+  const db = raw.database || raw;
+  const parsed = credentialBridge.parsePasswordRef(db);
+  if (!parsed.ok) throw new Error(`连接 "${conn.name}" 配置有问题：${parsed.error}`);
+  if (!parsed.ref) return { hasRef: false, password: undefined };
+  if (db.password) throw new Error(`连接 "${conn.name}" 配置有问题：password 与 passwordRef 只能配置一个`);
+  const password = await credentialBridge.resolvePassword(parsed.ref, {
+    connection: conn.name,
+    host: credentialBridge.guessHost(db),
+  });
+  return { hasRef: true, password };
+}
+
+/** Never let a JDBC driver error echo the resolved connection password back to the model/log. */
+function redactSecret(text, secret) {
+  if (!secret) return String(text == null ? "" : text);
+  return String(text == null ? "" : text).split(secret).join("***");
+}
+
 // ── 查询执行 ─────────────────────────────────────────────────────────────────
 function driverStderrNote(stderr) {
   return String(stderr || "")
@@ -566,11 +601,60 @@ function driverStderrNote(stderr) {
 }
 
 /**
+ * Run the Java bridge. Legacy connections pass the config file and use
+ * execFile as before. passwordRef connections pass the resolved password on
+ * stdin (never argv, never a temp file) via --password-stdin.
+ */
+function runJavaProcess(java, args, { password, timeout = 150000, maxBuffer = 64 << 20 } = {}) {
+  return new Promise((resolve) => {
+    if (password === undefined) {
+      execFile(java, args, { encoding: "utf8", windowsHide: true, timeout, maxBuffer }, (error, stdout, stderr) => {
+        resolve({ error: error || null, stdout: stdout || "", stderr: stderr || "" });
+      });
+      return;
+    }
+    const child = spawn(java, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+    timer = setTimeout(() => {
+      try { child.kill(); } catch { /* already gone */ }
+      finish({ error: new Error("java 进程超时"), stdout, stderr });
+    }, timeout);
+    child.stdout.on("data", (d) => {
+      const s = d.toString("utf8");
+      if (Buffer.byteLength(stdout, "utf8") < maxBuffer) stdout += s;
+    });
+    child.stderr.on("data", (d) => {
+      stderr = (stderr + d.toString("utf8")).slice(-8192);
+    });
+    child.on("error", (e) => finish({ error: e, stdout, stderr }));
+    child.on("close", (code) => finish({ error: code === 0 ? null : new Error("java 退出码 " + code), stdout, stderr }));
+    // A child that exits before consuming stdin (bad flags, missing JVM) must
+    // never surface an unhandled EPIPE that crashes the MCP server.
+    child.stdin.on("error", () => {});
+    try {
+      child.stdin.end(password + String.fromCharCode(10));
+    } catch (e) {
+      try { child.kill(); } catch { /* ignore */ }
+      finish({ error: e, stdout, stderr });
+    }
+  });
+}
+
+/**
  * 一次性 JVM 执行（daemon 不可用 / 方言不支持池化 时的兜底）。
  * P1-6：db_schema / db_search_columns 也复用它，不再"daemon 一挂、schema 能力全灭"。
  * @returns {Promise<{text?:string, error?:string}>}
  */
-function runOneShot(conn, driver, { sql, batch, rows, timeout, format }) {
+function runOneShot(conn, driver, { sql, batch, rows, timeout, format, resolvedPassword }) {
   const classDir = compileClassSync();
   const cp = [classDir, ...driver.jars].join(path.delimiter);
   const tmp = path.join(os.tmpdir(), `dbq-${process.pid}-${Date.now()}.sql`);
@@ -581,14 +665,13 @@ function runOneShot(conn, driver, { sql, batch, rows, timeout, format }) {
   if (batch) args.push("--multi");
   if (format === "json") args.push("--json");
   if (Number.isFinite(timeout) && timeout > 0) args.push("--timeout", String(Math.floor(timeout)));
+  if (resolvedPassword !== undefined) args.push("--password-stdin");
 
-  return new Promise((resolve) => {
-    execFile(java, args, { encoding: "utf8", windowsHide: true, timeout: 150000, maxBuffer: 64 << 20 }, (error, stdout, stderr) => {
-      fs.unlink(tmp, () => {});
-      if (error) {
-        resolve({ error: driverStderrNote(stderr) || (error.message || "").trim() });
-        return;
-      }
+  return runJavaProcess(java, args, { password: resolvedPassword, timeout: 150000, maxBuffer: 64 << 20 }).then(({ error, stdout, stderr }) => {
+    fs.unlink(tmp, () => {});
+    if (error) {
+      return { error: driverStderrNote(stderr) || (error.message || "").trim() };
+    }
       let text = stdout || "(查询成功，无数据行返回)";
       if (batch && stdout) {
         // 批量：把 @@RESULT_BEGIN/END 标记重组为分块结果
@@ -612,9 +695,8 @@ function runOneShot(conn, driver, { sql, batch, rows, timeout, format }) {
         }
       }
       // stderr 只保留真正的错误信息，过滤驱动自带的日志噪声（如 SLF4J 无 provider 警告）
-      const note = driverStderrNote(stderr);
-      resolve({ text: text + (note ? "\n" + note : "") });
-    });
+    const note = driverStderrNote(redactSecret(stderr, resolvedPassword));
+      return { text: text + (note ? "\n" + note : "") };
   });
 }
 
@@ -631,6 +713,9 @@ async function runQuery({ sql, sqls, connection, format, maxRows, timeout }) {
   const settings = driverSettings();
   const driver = await resolveDriver(conn, settings, true);
   if (driver.missing) throw new Error(`连接 "${conn.name}" 缺少驱动：${driver.reason}`);
+  const resolvedSecret = await connectionSecret(conn);
+  const resolvedPassword = resolvedSecret.hasRef ? resolvedSecret.password : undefined;
+  const secret = resolvedSecret.hasRef ? resolvedSecret.password : null;
 
   // 默认行数上限在两条路径上必须一致：常驻 JVM 的 maxRows=0 表示"不限"，
   // 不显式兜底的话 `SELECT * FROM 大表` 会把整表倒进上下文（实测 SHOW TABLES 回 517 行）。
@@ -639,23 +724,23 @@ async function runQuery({ sql, sqls, connection, format, maxRows, timeout }) {
   // ── 快路径：常驻 JVM（同连接首次 ~2.5s，之后毫秒级；失败自动 fallback 一次性进程）──
   let fast = null;
   try {
-    fast = await tryDaemonQuery(conn, driver, { sql: batch ? null : sql, sqls: batch, maxRows: rows, timeout, format });
+    fast = await tryDaemonQuery(conn, driver, { sql: batch ? null : sql, sqls: batch, maxRows: rows, timeout, format, resolvedPassword });
   } catch (daemonErr) {
     fast = { error: String(daemonErr.message || daemonErr) };
   }
   const head = `[${conn.name} / ${conn.dialect}${conn.host ? " " + conn.host + ":" + conn.port + "/" + conn.database : conn.database ? " " + conn.database : ""} · 常驻]`;
   if (fast && fast.error) {
     // daemon 路径的业务性失败（连接拒绝/认证失败等）：语义与一次性进程一致，直接返回错误
-    return { isError: true, content: [{ type: "text", text: `${head}\n查询失败：${fast.error}` }] };
+    return { isError: true, content: [{ type: "text", text: `${head}\n查询失败：${redactSecret(fast.error, secret)}` }] };
   }
   if (fast && fast.text) {
     return { content: [{ type: "text", text: fast.text + String.fromCharCode(10) + head }] };
   }
   // fast === null：方言/驱动不支持 daemon 化，走一次性进程
-  const oneShot = await runOneShot(conn, driver, { sql, batch, rows, timeout, format });
+  const oneShot = await runOneShot(conn, driver, { sql, batch, rows, timeout, format, resolvedPassword });
   const oneHead = `[${conn.name} / ${conn.dialect}${conn.host ? " " + conn.host + ":" + conn.port + "/" + conn.database : conn.database ? " " + conn.database : ""} · 驱动 ${driver.source}]`;
   if (oneShot.error) {
-    return { isError: true, content: [{ type: "text", text: `${oneHead}\n查询失败：${oneShot.error}` }] };
+    return { isError: true, content: [{ type: "text", text: `${oneHead}\n查询失败：${redactSecret(oneShot.error, secret)}` }] };
   }
   return { content: [{ type: "text", text: `${oneShot.text}\n${oneHead}` }] };
 }
@@ -700,18 +785,21 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
   const settings = driverSettings();
   const driver = await resolveDriver(conn, settings, true);
   if (driver.missing) throw new Error(`连接 "${conn.name}" 缺少驱动：${driver.reason}`);
+  const resolvedSecret = await connectionSecret(conn);
+  const resolvedPassword = resolvedSecret.hasRef ? resolvedSecret.password : undefined;
+  const secret = resolvedSecret.hasRef ? resolvedSecret.password : null;
 
   // ── 快路径：常驻 JVM ──
   const wCapNum = Number(maxAffected);
   const wCap = Number.isFinite(wCapNum) && wCapNum > 0 ? Math.floor(wCapNum) : 1000;
   let fast = null;
   try {
-    fast = await tryDaemonWrite(conn, driver, { sql, dryRun: !wCommit, maxAffected: wCap, timeout });
+    fast = await tryDaemonWrite(conn, driver, { sql, dryRun: !wCommit, maxAffected: wCap, timeout, resolvedPassword });
   } catch (daemonErr) {
     fast = { error: String(daemonErr.message || daemonErr) };
   }
   if (fast && fast.error) {
-    return { isError: true, content: [{ type: "text", text: `写执行失败 [${conn.name} · 常驻]\n${fast.error}` }] };
+    return { isError: true, content: [{ type: "text", text: `写执行失败 [${conn.name} · 常驻]\n${redactSecret(fast.error, secret)}` }] };
   }
   if (fast && (fast.committed !== undefined || fast.aborted)) {
     const whead = `[${conn.name} · 影响 ${fast.affected} 行 · ${fast.committed ? "已提交" : fast.aborted ? "已回滚（超上限）" : "预演未提交"} · 上限 ${wCap} · 常驻]`;
@@ -748,10 +836,10 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
   ];
   if (Number.isFinite(timeout) && timeout > 0) args.push("--timeout", String(Math.floor(timeout)));
   if (!commit) args.push("--dry-run");
+  if (resolvedPassword !== undefined) args.push("--password-stdin");
 
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "java.exe" : "java") : "java";
-  return new Promise((resolve) => {
-    execFile(java, args, { encoding: "utf8", windowsHide: true, timeout: 150000, maxBuffer: 16 << 20 }, (error, stdout, stderr) => {
+  return runJavaProcess(java, args, { password: resolvedPassword, timeout: 150000, maxBuffer: 16 << 20 }).then(({ error, stdout, stderr }) => {
       fs.unlink(tmp, () => {});
       const raw = `${stdout || ""}\n${stderr || ""}`.trim();
       const m = /AFFECTED=(\d+)\s+COMMITTED=(true|false)/.exec(raw);
@@ -782,22 +870,21 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
       }
 
       if (error || !m) {
-        resolve({ isError: true, content: [{ type: "text", text: `写执行失败 [${conn.name}]\n${raw.slice(0, 900)}${auditNote()}` }] });
+        return { isError: true, content: [{ type: "text", text: `写执行失败 [${conn.name}]\n${redactSecret(raw, secret).slice(0, 900)}${auditNote()}` }] };
         return;
       }
       const head = `[${conn.name} · 影响 ${affected} 行 · ${committed ? "已提交" : aborted ? "已回滚（超上限）" : "预演未提交"} · 上限 ${cap}]`;
       if (aborted) {
-        resolve({
+        return {
           isError: true,
           content: [{ type: "text", text: `${head}\n影响行数超过上限 ${cap}，已自动回滚，未落库。请缩小 WHERE 范围或显式调大 maxAffected。${auditNote()}` }],
-        });
+        };
         return;
       }
       const tail = committed
         ? "已提交。审计已写入 $JMG_HOME/audit.jsonl。"
         : `预演：真实提交请再调用一次并传 confirm="YES"。`;
-      resolve({ content: [{ type: "text", text: `${head}\n${tail}${auditNote()}` }] });
-    });
+      return { content: [{ type: "text", text: `${head}\n${tail}${auditNote()}` }] };
   });
 }
 
@@ -833,7 +920,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "db_connections",
-      description: "列出本机已配置的数据库连接及其驱动状态（只回显 dialect/host/port/database/user，永不回显密码）。",
+      description: "列出本机已配置的数据库连接及其驱动状态（只回显 dialect/host/port/database/user 与密码来源，永不回显密码；凭证桥来源也不会在列表时取密码）。",
       inputSchema: { type: "object", properties: {} },
     },
     {
@@ -942,7 +1029,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const drv = driver.missing ? `⚠ ${driver.reason}` : `驱动 ${driver.source}`;
       const target = c.url ? c.url : c.host ? `${c.dialect} ${c.host}:${c.port}/${c.database}` : `${c.dialect} ${c.database || "(未指定库)"}`;
       const grant = c.allowDestructive ? "⚠可写+DDL+破坏性" : c.allowDdl ? "⚠可写+DDL" : c.allowWrite ? "⚠可写" : "只读";
-      lines.push(`- ${c.name}: ${target} (user=${c.user}${c.hasPassword ? "" : "，⚠无密码"})${c.description ? " · " + c.description : ""} · ${grant} · ${drv}`);
+      const pwd = c.hasPassword
+        ? (c.passwordSource && c.passwordSource !== "配置文件" ? `，密码来源=${c.passwordSource}` : "")
+        : "，⚠无密码";
+      lines.push(`- ${c.name}: ${target} (user=${c.user}${pwd})${c.description ? " · " + c.description : ""} · ${grant} · ${drv}`);
     }
     return { content: [{ type: "text", text: `可用连接：\n${lines.join("\n")}\n\n配置目录：${DB_DIR}` }] };
   }
@@ -1051,9 +1141,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const settings = driverSettings();
       const driver = await resolveDriver(conn, settings, true);
       if (driver.missing) throw new Error(`连接 "${conn.name}" 缺少驱动：${driver.reason}`);
+      const resolvedSecret = await connectionSecret(conn);
+      const resolvedPassword = resolvedSecret.hasRef ? resolvedSecret.password : undefined;
+      const secret = resolvedSecret.hasRef ? resolvedSecret.password : null;
       let fast = null;
       try {
-        fast = await tryDaemonQuery(conn, driver, { sql: spec.sql, maxRows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table" });
+        fast = await tryDaemonQuery(conn, driver, { sql: spec.sql, maxRows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table", resolvedPassword });
       } catch (e) {
         fast = { error: String(e.message || e) }; // daemon 不可用（无 JDK / 方言未池化 / 进程异常）
       }
@@ -1061,9 +1154,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       let via = "常驻";
       if (!text) {
         // P1-6：daemon 不可用时回退一次性进程，不让"查结构"能力随 daemon 一起全灭
-        const one = await runOneShot(conn, driver, { sql: spec.sql, rows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table" });
+        const one = await runOneShot(conn, driver, { sql: spec.sql, rows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table", resolvedPassword });
         if (one.error) {
-          return { isError: true, content: [{ type: "text", text: `查询失败：${(fast && fast.error) ? fast.error + "；一次性进程：" : "daemon 不可用，一次性进程："}${one.error}` }] };
+          return { isError: true, content: [{ type: "text", text: redactSecret(`查询失败：${(fast && fast.error) ? fast.error + "；一次性进程：" : "daemon 不可用，一次性进程："}${one.error}`, secret) }] };
         }
         text = one.text;
         via = "一次性";
@@ -1090,18 +1183,21 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const settings = driverSettings();
       const driver = await resolveDriver(conn, settings, true);
       if (driver.missing) throw new Error(`连接 "${conn.name}" 缺少驱动：${driver.reason}`);
+      const resolvedSecret = await connectionSecret(conn);
+      const resolvedPassword = resolvedSecret.hasRef ? resolvedSecret.password : undefined;
+      const secret = resolvedSecret.hasRef ? resolvedSecret.password : null;
       let fast = null;
       try {
-        fast = await tryDaemonQuery(conn, driver, { sql: spec.sql, maxRows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table" });
+        fast = await tryDaemonQuery(conn, driver, { sql: spec.sql, maxRows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table", resolvedPassword });
       } catch (e) {
         fast = { error: String(e.message || e) };
       }
       let text = (fast && fast.text) || "";
       let via = "常驻";
       if (!text) {
-        const one = await runOneShot(conn, driver, { sql: spec.sql, rows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table" });
+        const one = await runOneShot(conn, driver, { sql: spec.sql, rows: SCHEMA_MAX_ROWS, timeout: SCHEMA_TIMEOUT_SEC, format: "table", resolvedPassword });
         if (one.error) {
-          return { isError: true, content: [{ type: "text", text: `查询失败：${(fast && fast.error) ? fast.error + "；一次性进程：" : "daemon 不可用，一次性进程："}${one.error}` }] };
+          return { isError: true, content: [{ type: "text", text: redactSecret(`查询失败：${(fast && fast.error) ? fast.error + "；一次性进程：" : "daemon 不可用，一次性进程："}${one.error}`, secret) }] };
         }
         text = one.text;
         via = "一次性";
@@ -1126,9 +1222,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const settings = driverSettings();
       const driver = await resolveDriver(conn, settings, true);
       if (driver.missing) throw new Error(`连接 "${conn.name}" 缺少驱动：${driver.reason}`);
+      const resolvedSecret = await connectionSecret(conn);
+      const resolvedPassword = resolvedSecret.hasRef ? resolvedSecret.password : undefined;
+      const secret = resolvedSecret.hasRef ? resolvedSecret.password : null;
       let fast = null;
       try {
-        fast = await tryDaemonQuery(conn, driver, { sql: spec.sql, maxRows: SEARCH_MAX_ROWS, timeout: SEARCH_TIMEOUT_SEC, format: "table" });
+        fast = await tryDaemonQuery(conn, driver, { sql: spec.sql, maxRows: SEARCH_MAX_ROWS, timeout: SEARCH_TIMEOUT_SEC, format: "table", resolvedPassword });
       } catch (e) {
         fast = { error: String(e.message || e) };
       }
@@ -1136,9 +1235,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       let via = "常驻";
       if (!text) {
         // P1-6：daemon 不可用时回退一次性进程
-        const one = await runOneShot(conn, driver, { sql: spec.sql, rows: SEARCH_MAX_ROWS, timeout: SEARCH_TIMEOUT_SEC, format: "table" });
+        const one = await runOneShot(conn, driver, { sql: spec.sql, rows: SEARCH_MAX_ROWS, timeout: SEARCH_TIMEOUT_SEC, format: "table", resolvedPassword });
         if (one.error) {
-          return { isError: true, content: [{ type: "text", text: `查询失败：${(fast && fast.error) ? fast.error + "；一次性进程：" : "daemon 不可用，一次性进程："}${one.error}` }] };
+          return { isError: true, content: [{ type: "text", text: redactSecret(`查询失败：${(fast && fast.error) ? fast.error + "；一次性进程：" : "daemon 不可用，一次性进程："}${one.error}`, secret) }] };
         }
         text = one.text;
         via = "一次性";

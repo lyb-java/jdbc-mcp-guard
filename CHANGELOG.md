@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 — 2026-12-21
+
+- **Optional dsh-credential-bridge integration**: connection files can use `passwordRef` (entry string or `{ provider, entry, stateDir? }`) instead of a plaintext `password`. JMG resolves it just-in-time over the broker's loopback `POST /secret` endpoint (bearer token + unlocked vault), forwards it to the Java bridge on stdin (`--password-stdin`), and never returns it through MCP tool output, writes it to `audit.jsonl`, or puts it in argv. `db_connections` shows only the source label; the resident-JVM pool key includes a password fingerprint so rotation reconnects; a locked broker blocks new operations. Plaintext connections are unchanged.
+- **DSH plugin bundle**: package.json declares `dsh.bundle`; `cordis.patch.yml` mounts `@deepseek-ai/dsh-mcp-client` with the bundled stdio server, so the package installs with `dsh plugin add` / the DSH plugin market while remaining a normal MCP server for other clients. Adds `locale/en.json`, `locale/zh.json`, `icon.svg` and `assets/icon-180.png`.
+- **Tests/packaging**: new `test/credential-ref.test.js` (25 assertions) covers daemon and one-shot password paths, lock/404/500 handling, secret-free tool output/audit, and legacy fallback; `test/pack-smoke.js` now checks all eight tools plus plugin manifest/locales/icon/bridge jar; `package-lock.json` synced to 0.6.0.
+
 ## 0.5.0 — 2026-12-19
 
 - **Breaking (safety)**: there is **no default connection** any more. `db_query` / `db_execute` / `db_schema` / `db_indexes` / `db_explain` / `db_search_columns` require an explicit `connection`; a missing name and the literal name `default` are both rejected with the list of available connections. Previously a forgotten `connection` silently resolved to `default.json`, i.e. an unrelated database got queried (and, if writable, written).

@@ -1,17 +1,25 @@
 {
   "name": "jdbc-mcp-guard",
-  "version": "0.5.0",
-  "description": "MCP gateway for any JDBC database: read-only queries, tiered writes (DML / DDL / destructive), full audit. Works with DM, MySQL, PostgreSQL, Oracle, SQL Server, Kingbase, openGauss, OceanBase, ClickHouse, DB2 and any JDBC driver.",
+  "version": "0.6.0",
+  "description": "MCP gateway for any JDBC database: read-only queries, tiered writes (DML / DDL / destructive), full audit, optional dsh-credential-bridge password references, and a DSH plugin bundle. Works with DM, MySQL, PostgreSQL, Oracle, SQL Server, Kingbase, openGauss, OceanBase, ClickHouse, DB2 and any JDBC driver.",
   "mcpName": "io.github.lyb-java/jdbc-mcp-guard",
   "license": "MIT",
   "type": "commonjs",
   "main": "server.js",
+  "exports": {
+    ".": "./server.js",
+    "./server.js": "./server.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "jdbc-mcp-guard": "cli.js"
   },
   "files": [
     "cli.js",
     "server.js",
+    "credential-bridge.js",
     "write-guard.js",
     "java-runner.js",
     "daemon-path.js",
@@ -22,11 +30,16 @@
     "db/",
     "examples/",
     "docs/",
+    "assets/",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "icon.svg",
     "server.json"
   ],
   "scripts": {
     "start": "node server.js",
-    "test": "node test/regress.js",
+    "test": "node test/regress.js && node test/credential-ref.test.js",
+    "test:credential": "node test/credential-ref.test.js",
     "test:pack": "node test/pack-smoke.js",
     "build:java": "node scripts/build-java.js",
     "prepublishOnly": "npm run build:java",
@@ -52,7 +65,10 @@
     "mysql",
     "postgresql",
     "guardrails",
-    "audit"
+    "audit",
+    "dsh-plugin",
+    "deepseek-harness",
+    "credential-bridge"
   ],
   "repository": {
     "type": "git",
@@ -63,6 +79,11 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   },
   "homepage": "https://github.com/lyb-java/jdbc-mcp-guard#readme",
   "bugs": {

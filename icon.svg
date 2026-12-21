@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="JDBC MCP Guard">
+  <rect width="64" height="64" rx="14" fill="#0f172a"/>
+  <g fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round">
+    <ellipse cx="31" cy="19" rx="14" ry="5"/>
+    <path d="M17 19v12c0 2.8 6.3 5 14 5s14-2.2 14-5V19"/>
+    <path d="M17 31v12c0 2.8 6.3 5 14 5 2.7 0 5.2-.2 7.4-.7"/>
+  </g>
+  <path d="M46 34l8 3v7c0 5-3.4 8.8-8 10-4.6-1.2-8-5-8-10v-7l8-3z" fill="#34d399"/>
+  <path d="M42.5 44.5l2.5 2.5 5-5.5" fill="none" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

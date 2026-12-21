@@ -123,8 +123,14 @@ See [examples/](examples/) for more connection templates (MySQL, DM8, Oracle, cu
 |---|---|
 | From source | `git clone … && npm install` (above) |
 | Docker | `docker build -t jdbc-mcp-guard .` then `docker run -i --rm -v ~/.jdbc-mcp-guard:/data jdbc-mcp-guard` — see [docs/docker.md](docs/docker.md) |
-| npm | `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` |
+| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz` (available without an npm login) |
+| npm | `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` — only after the package is published to npm; the release workflow skips npm when `NPM_TOKEN` is not configured, so use the tarball above meanwhile |
+| DSH plugin | Plugins → Add plugin → paste the Release tarball URL (or, once listed, install `jdbc-mcp-guard` from the DSH market) |
 | Verify the package | `npm run test:pack` (packs, installs into a temp dir and checks the MCP handshake) |
+
+### DSH plugin
+
+The package is also a configuration-only DSH bundle: it declares `dsh.bundle` and mounts the official `@deepseek-ai/dsh-mcp-client`, so DSH can install it like any other plugin while the server remains usable from Claude Code / Cursor / any MCP client. After install the tools are named `mcp__jdbc__db_connections`, `mcp__jdbc__db_query`, `mcp__jdbc__db_execute`, etc. If a manually configured `db-query` MCP entry is already enabled, disable it first to avoid duplicate `db_*` tools. Requirements: Node.js 20+ and Java 17+ (JRE is enough).
 
 ## Tools
 
@@ -188,11 +194,31 @@ Guard rules (see [docs/security-model.md](docs/security-model.md)):
 |---|---|
 | `dialect` | `dm` `mysql` `postgresql` `mssql` `oracle` `sqlite` `db2` `clickhouse` `trino` `presto` `h2` + aliases (see `db_dialects`) |
 | `host` / `port` / `database` / `user` / `password` | Standard JDBC coordinates |
+| `passwordRef` | Optional credential-bridge reference instead of `password` (string entry name or `{ provider, entry, stateDir? }`); mutually exclusive with `password`. See below. |
 | `description` | Optional free text, returned by `db_connections` so an agent can pick a database by meaning |
 | `url` | Optional full JDBC URL (overrides host/port/database) |
 | `driverClass` | Optional; inferred from `dialect` when omitted |
 | `driverJar` | Optional absolute path (or array) to a driver jar |
 | `allowWrite` / `allowDdl` / `allowDestructive` | Permission tiers (default `false`) |
+
+#### Credential-bridge password references (optional)
+
+If [dsh-credential-bridge](https://github.com/lyb-java/dsh-credential-bridge) is running and unlocked, a connection can keep its database password in the credential vault instead of the JSON file:
+
+```json
+{
+  "database": {
+    "dialect": "mysql",
+    "host": "127.0.0.1",
+    "port": 3306,
+    "database": "app",
+    "user": "app_reader",
+    "passwordRef": "Databases/Production/app-reader"
+  }
+}
+```
+
+An object form supports a non-default state directory and explicit broker location: `"passwordRef": { "provider": "kp-broker", "entry": "Databases/Production/app-reader", "stateDir": "D:/path/to/kp-broker", "config": "optional/path/to/config.json", "port": 18765 }`. `KP_STATE_DIR`, `KP_BROKER_CONFIG`, `KP_HOST` and `KP_PORT` are honored as fallbacks. JMG fetches the password just-in-time over the broker's loopback `POST /secret` endpoint (bearer token + unlocked vault), passes it to the Java bridge on stdin, and never returns it through a tool, writes it to `audit.jsonl`, or puts it on a command line. `db_connections` shows the source label without fetching the secret. Each database operation re-checks the broker, so a locked vault blocks new queries; rotating the vault entry opens a fresh JDBC connection because the pool key includes a password fingerprint. Set `security.allow_secret_release: false` in the credential bridge config to disable the endpoint. Without `passwordRef`, behavior is unchanged.
 
 ### Environment variables
 
@@ -218,14 +244,14 @@ Drivers are resolved in this order:
 
 ```bash
 npm install
-npm test        # 91 assertions, SQLite + H2, no external database needed
+npm test        # 91 guard assertions + 25 credential-reference assertions, SQLite (no external database needed)
 ```
 
 The regression suite spins up the MCP server over stdio, exercises every guard tier and cleans up after itself. It uses the prebuilt bridge jar (no JDK needed) and downloads the SQLite/H2 drivers once (`$JMG_HOME/drivers`). Rebuild the bridge with `npm run build:java` (JDK 17+) after changing the Java sources.
 
 ## Releases
 
-Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): tests, a GitHub Release with the npm tarball, `npm publish --provenance`, and the container image at `ghcr.io/lyb-java/jdbc-mcp-guard`. The MCP Registry manifest is [`server.json`](server.json); the full checklist lives in [docs/publishing.md](docs/publishing.md).
+Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): tests, a GitHub Release with the npm tarball, `npm publish --provenance` (skipped with a warning when `NPM_TOKEN` is absent), and the container image at `ghcr.io/lyb-java/jdbc-mcp-guard`. The MCP Registry manifest is [`server.json`](server.json); the full checklist lives in [docs/publishing.md](docs/publishing.md).
 
 ## Limitations / roadmap
 

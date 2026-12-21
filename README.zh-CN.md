@@ -47,6 +47,14 @@ CLI、MCP 工具和 `--confirm` 走同一份守卫（`write-guard.js`）与同�
 
 要求 **Node.js ≥ 20** 与 **Java 17+ 运行时**（JRE 即可，`db/` 里自带预编译桥 jar）。只有想自己重建桥、或改了 `db/*.java` 时才需要 JDK（`npm run build:java`）。
 
+安装方式：从源码 `git clone` 后 `npm install`；或直接安装 GitHub Release 的预构建包：
+
+```bash
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz
+```
+
+`npm i -g jdbc-mcp-guard` 需要 npm 上已有发布版；本仓库 release 工作流在未配置 `NPM_TOKEN` 时会跳过 npm 发布，所以在此之前请用上面的 Release tarball 或源码安装。
+
 ```bash
 git clone <repo-url> jdbc-mcp-guard && cd jdbc-mcp-guard
 npm install
@@ -69,6 +77,22 @@ mkdir -p ~/.jdbc-mcp-guard/connections
   }
 }
 ```
+
+### 凭证桥密码引用（可选）
+
+如果本机运行并解锁了 [dsh-credential-bridge](https://github.com/lyb-java/dsh-credential-bridge)，连接可以把数据库密码留在凭证库里，JSON 只写引用：
+
+```json
+{
+  "passwordRef": "Databases/Production/app-reader"
+}
+```
+
+也可写成对象：`"passwordRef": { "provider": "kp-broker", "entry": "Databases/Production/app-reader", "stateDir": "D:/path/to/kp-broker", "config": "可选：显式 broker config.json 路径", "port": 18765 }`；环境变量 `KP_STATE_DIR`、`KP_BROKER_CONFIG`、`KP_HOST`、`KP_PORT` 作为回退。JMG 每次执行前通过 broker 的本机 `POST /secret`（bearer token + 已解锁）取密码，经 stdin 交给 Java 桥；不会把密码放进工具输出、`audit.jsonl` 或命令行。`db_connections` 只显示“密码来源=凭证桥:条目”，列表阶段不取密码。凭证库锁定后新的查询/写入会被拒绝；条目密码轮换后连接池会因密码指纹变化重新建连。凭证桥侧可用 `security.allow_secret_release: false` 关闭该端点。**不配置 `passwordRef` 时行为与旧版完全一致。**
+
+### DSH 插件
+
+本包同时是 DSH 的 configuration-only MCP bundle：`package.json` 声明 `dsh.bundle`，`cordis.patch.yml` 挂载官方 `@deepseek-ai/dsh-mcp-client`。在 DSH 的 **插件 → 添加插件** 粘贴上面的 Release tarball URL 即可安装（市场上架后也可直接搜 `jdbc-mcp-guard`）；核心仍是通用 MCP server，Claude Code / Cursor 等照常可用。安装后工具名为 `mcp__jdbc__db_connections`、`mcp__jdbc__db_query`、`mcp__jdbc__db_execute` 等；如果已手动启用旧的 `db-query` MCP，请先停用以避免重复的 `db_*` 工具。
 
 MCP 客户端配置：
 
@@ -122,7 +146,7 @@ MCP 客户端配置：
 
 ```bash
 npm install
-npm test    # 91 项断言，SQLite + H2，不需要外部数据库
+npm test    # 91 项守卫断言 + 25 项凭证引用断言，SQLite，不需要外部数据库
 ```
 
 ## 限制

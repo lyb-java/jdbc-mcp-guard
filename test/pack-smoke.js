@@ -40,7 +40,10 @@ function waitForTools(server, home) {
         }
         if (m.id === 2 && m.result) {
           const names = (m.result.tools || []).map((t) => t.name);
-          const want = ["db_query", "db_execute", "db_connections", "db_dialects", "db_schema", "db_search_columns"];
+          const want = [
+            "db_query", "db_execute", "db_connections", "db_dialects",
+            "db_schema", "db_indexes", "db_explain", "db_search_columns",
+          ];
           const missing = want.filter((n) => !names.includes(n));
           clearTimeout(timer);
           child.kill();
@@ -62,14 +65,20 @@ function waitForTools(server, home) {
     console.log("packed: " + name);
 
     run(NPM, ["install", tgz, "--no-audit", "--no-fund"], { cwd: path.join(tmp, "app"), stdio: "pipe" });
-    const server = path.join(tmp, "app", "node_modules", "jdbc-mcp-guard", "server.js");
+    const installed = path.join(tmp, "app", "node_modules", "jdbc-mcp-guard");
+    const server = path.join(installed, "server.js");
     if (!fs.existsSync(server)) throw new Error("安装后找不到 server.js");
+    for (const rel of ["credential-bridge.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "icon.svg", "db/jdbc-mcp-guard-bridge.jar"]) {
+      if (!fs.existsSync(path.join(installed, rel))) throw new Error("安装包缺少插件/运行文件：" + rel);
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8"));
+    if (!manifest.dsh?.bundle?.patch) throw new Error("安装包缺少 dsh.bundle 声明");
 
     const home = path.join(tmp, "home");
     fs.mkdirSync(path.join(home, "connections"), { recursive: true });
     const res = await waitForTools(server, home);
     if (!res.ok) { console.error("包冒烟失败：" + (res.reason || "tools/list 不完整")); process.exit(1); }
-    console.log("包冒烟通过：6 个工具齐全（" + (res.names || []).join(", ") + "）");
+    console.log("包冒烟通过：8 个工具齐全、插件清单/语言文件/图标/桥 jar 均在（" + (res.names || []).join(", ") + "）");
   } catch (e) {
     console.error("包冒烟失败：" + String((e.stderr || e.message || e)).slice(0, 600));
     process.exit(1);

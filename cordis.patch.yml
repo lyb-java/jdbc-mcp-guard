@@ -1,0 +1,26 @@
+# DSH configuration-only MCP bundle for jdbc-mcp-guard.
+#
+# `dsh plugin add jdbc-mcp-guard` installs this package into the profile and,
+# because package.json declares dsh.bundle, merges this patch. The patch only
+# mounts the official MCP client; the project stays a regular MCP server for
+# Claude Code, Cursor and other clients.
+#
+# The packaged server is resolved from the profile's own node_modules, so no
+# absolute path is stored in the profile. With an existing manual db-query MCP
+# entry, disable that entry to avoid duplicate db_* tools.
+- insert:
+    - id: mcp-jdbc-mcp-guard
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: jdbc
+        transport: stdio
+        command: node
+        args: !!js >-
+          (() => {
+            const { fileURLToPath } = process.getBuiltinModule('node:url');
+            return [fileURLToPath(new URL('node_modules/jdbc-mcp-guard/server.js', ctx.baseUrl))];
+          })()
+        cwd: !!js process.cwd()
+        startupTimeoutMs: 30000
+        toolCallTimeoutMs: 130000
+        failOnStartupError: true
