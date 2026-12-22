@@ -286,6 +286,8 @@ jobs:
         env:
           CASE_SENSITIVE: "N"
           CHARSET: "1"
+          DB_NAME: JMG
+          INSTANCE_NAME: JMG
           SYSDBA_PWD: JmgTest2026
           SYSAUDITOR_PWD: JmgTest2026
         ports: ["5236:5236"]

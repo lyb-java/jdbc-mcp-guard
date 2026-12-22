@@ -176,13 +176,14 @@ function startJmg() {
 
       // Wait for a freshly started service container to accept queries.
       let ready = null;
+      const probeSql = key === "db2" ? "SELECT 1 AS ok FROM SYSIBM.SYSDUMMY1" : "SELECT 1 AS ok";
       for (let i = 0; i < 80; i++) {
-        const probe = await jmg.call("db_query", { connection: rw, sql: "SELECT 1 AS ok" });
+        const probe = await jmg.call("db_query", { connection: rw, sql: probeSql });
         if (!jmg.isErr(probe) && /1/.test(jmg.txt(probe))) { ready = probe; break; }
         if (i === 0) console.log("  等待数据库就绪：" + jmg.txt(probe).slice(0, 180).replace(/\n/g, " "));
         await sleep(3000);
       }
-      check(`${key}: 只读查询 SELECT 1`, Boolean(ready), ready ? "" : jmg.txt(await jmg.call("db_query", { connection: rw, sql: "SELECT 1" })).slice(0, 200));
+      check(`${key}: 只读查询 SELECT 1`, Boolean(ready), ready ? "" : jmg.txt(await jmg.call("db_query", { connection: rw, sql: probeSql })).slice(0, 200));
       if (!ready) continue;
 
       let r = await jmg.call("db_connections", {});

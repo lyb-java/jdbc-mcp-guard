@@ -164,7 +164,9 @@ const DRIVER_SPECS = {
   oracle: { coords: ["com.oracle.database.jdbc:ojdbc11:23.5.0.24.07"], m2: ["com", "oracle", "database", "jdbc", "*", "*", "ojdbc*.jar"] },
   sqlite: { coords: ["org.xerial:sqlite-jdbc:3.46.1.0", "org.slf4j:slf4j-api:2.0.16"], m2: ["org", "xerial", "sqlite-jdbc", "*", "*.jar"] },
   db2: { coords: ["com.ibm.db2:jcc:11.5.9.0"], m2: ["com", "ibm", "db2", "jcc", "*", "*.jar"] },
-  clickhouse: { coords: ["com.clickhouse:clickhouse-jdbc:0.6.5:all"], m2: ["com", "clickhouse", "clickhouse-jdbc", "*", "*.jar"] },
+  // 0.6.5-all on Maven Central is missing com.clickhouse.client.ClickHouseClient
+  // (driver static init throws NoClassDefFoundError); 0.6.0-all loads and connects.
+  clickhouse: { coords: ["com.clickhouse:clickhouse-jdbc:0.6.0:all"], m2: ["com", "clickhouse", "clickhouse-jdbc", "*", "*.jar"] },
   trino: { coords: ["io.trino:trino-jdbc:451"], m2: ["io", "trino", "trino-jdbc", "*", "*.jar"] },
   presto: { coords: ["com.facebook.presto:presto-jdbc:0.287"], m2: ["com", "facebook", "presto", "presto-jdbc", "*", "*.jar"] },
   h2: { coords: ["com.h2database:h2:2.3.232"], m2: ["com", "h2database", "h2", "*", "*.jar"] },
@@ -186,7 +188,7 @@ const DEFAULT_DRIVER_SHA256 = Object.freeze({
   "mssql-jdbc-12.8.1.jre11.jar": "e6933c0711e598a224060e52ed31392f720a4a7664e85d8ae37c52a85b67ebb0",
   "ojdbc11-23.5.0.24.07.jar": "2cc69b821da842c5f5be8877444631cf9fa89561f1f6f5ad7bf1293eb669fc27",
   "jcc-11.5.9.0.jar": "3d7ddbfe04b63cc349fe6cc7f5aaf92cf21a1a11dd57225298aa716f9f4ecda4",
-  "clickhouse-jdbc-0.6.5-all.jar": "de34f73b2774a5fa8dcc011ef5646fb7785079f9c7ce9f9064f27fe2710122c1",
+  "clickhouse-jdbc-0.6.0-all.jar": "5a536f817d63c0120cb093a5b55917aef50f1efda195f83a09a4f98128856d9c",
   "trino-jdbc-451.jar": "a33af3d0e2e58856368778aff9b0ac1419e7f6ceb6cfaa15ed45a37e36d0cf42",
   "presto-jdbc-0.287.jar": "e40328a85e0a9a132ba08c3d94d0c7ac8d186a99cc71caec53c71ceca7891dcc",
 });
