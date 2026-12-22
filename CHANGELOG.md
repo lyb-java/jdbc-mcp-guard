@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1 — 2026-12-22
+
+- **Fix (write guard)**: block comments are now masked by nesting depth for PostgreSQL and SQL Server. Previously `UPDATE t SET x=1 /* /* */ WHERE 1=1 */` closed at the first `*/`, exposed a fake `WHERE`, and passed the mandatory-WHERE check against PostgreSQL/SQL Server where the database treats the rest as (nested) comment content. Non-nesting dialects (MySQL/SQLite/Oracle/DB2) keep first-`*/` semantics.
+- **Fix (PG escape strings)**: PostgreSQL `U&'...'` Unicode escape strings now honor backslash-escaped quotes in the masker, like `E'...'`, so an escaped apostrophe cannot expose literal content as fake SQL.
+- **Tests**: `test/readonly-guard.test.js` grows to 20 assertions (nested comments, U& strings); docs/security-model/ROADMAP updated.
+
 ## 0.8.0 — 2026-12-22
 
 - **Read-only guard hardening**: `db_query` now rejects side-effecting / high-risk function calls on the masked SQL body — PostgreSQL `nextval`/`setval`/`pg_sleep`/`pg_advisory_*`/`pg_terminate_backend`/`dblink`/`lo_import`/…, MySQL `SLEEP`/`BENCHMARK`/`GET_LOCK`, SQLite `load_extension`/`writefile`/`readfile`, H2 `CSVREAD`/`CSVWRITE`/`FILE_READ`/`LINK_SCHEMA`/`RUNSCRIPT`, ClickHouse `url()`/`file()`/`s3()`/… table functions, Oracle `UTL_*`/`DBMS_*` package calls, SQL Server `OPENROWSET`/`OPENQUERY`/`xp_cmdshell`. Column names, string literals and comments that merely contain those words stay allowed. Named denylist, not a proof; read-only DB accounts remain the hard boundary.

@@ -117,6 +117,28 @@ check("Oracle q-quote 不能再骗过写守卫的 WHERE 强制", () => {
     assertWriteSafe("UPDATE t SET c = q'[it's WHERE 1=1]' WHERE id = 1", { allowWrite: true, connName: "oracle-w" })
   );
 });
+check("PG / SQL Server 嵌套块注释不能藏 WHERE（逐层闭合）", () => {
+  const opts = { allowWrite: true, connName: "pg-w", pgEscapeStrings: true, dollarQuotes: true, nestedComments: true };
+  assert.throws(
+    () => assertWriteSafe("UPDATE t SET x = 1 /* /* */ WHERE 1=1 */", opts),
+    /必须带 WHERE/
+  );
+  // 真正的 WHERE 在注释外仍然允许
+  assert.doesNotThrow(() => assertWriteSafe("UPDATE t SET x = 1 /* outer /* inner */ still outer */ WHERE id = 1", opts));
+  // 非嵌套方言维持首尾闭合语义（MySQL 第一个 */ 就结束注释）
+  assert.doesNotThrow(() =>
+    assertWriteSafe("UPDATE t SET x = 1 /* c */ WHERE id = 1", { allowWrite: true, connName: "my-w", mysqlDoubleDash: true })
+  );
+});
+check("PG U&'...' Unicode 转义串按反斜杠转义处理", () => {
+  const { maskLiterals } = require("../write-guard.js");
+  const body = maskLiterals("SELECT U&'it\\'s WHERE 1=1' FROM t", {
+    pgEscapeStrings: true,
+    backslashEscapes: false,
+  });
+  assert.ok(!/\bWHERE\b/i.test(body), body);
+  assert.ok(/\bSELECT\b/i.test(body) && /\bFROM\b/i.test(body), body);
+});
 check("同名列/别名不触发函数规则", () => {
   allowed("SELECT nextval, sleep_total, url, file_name FROM t", "postgresql");
   allowed("SELECT url FROM links WHERE id = 1", "clickhouse");

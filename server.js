@@ -75,6 +75,7 @@ function auditPreview(sql, dialect) {
     pgEscapeStrings: pgEscapeStringsFor(dialect),
     dollarQuotes: dollarQuotesFor(dialect),
     mysqlDoubleDash: mysqlDoubleDashFor(dialect),
+    nestedComments: nestedCommentsFor(dialect),
   })
     .replace(/'\s*'/g, "'?'")
     .replace(/"\s*"/g, '"?"')
@@ -111,6 +112,11 @@ function pgEscapeStringsFor(dialect) {
 // MySQL 的 -- 只有后面跟空白/结尾时才是注释（--1 是减负号）；其他方言沿用标准 -- 注释。
 function mysqlDoubleDashFor(dialect) {
   return AUDIT_MYSQL.has(String(dialect || "").trim().toLowerCase());
+}
+// Block comments nest in PostgreSQL and SQL Server (not in MySQL/SQLite/Oracle/DB2).
+function nestedCommentsFor(dialect) {
+  const k = DIALECT_TO_DRIVER[String(dialect || "").trim().toLowerCase()];
+  return k === "postgresql" || k === "mssql";
 }
 // 二次防线：即使首关键字合法（如 WITH ... DELETE），出现这些写/DDL 关键字一律拒绝。
 // 判定一律在 maskLiterals() 的掩码 body 上做，否则「WHERE remark='update'」会被误杀（P0-1）。
@@ -474,6 +480,7 @@ function assertReadOnly(sql, dialect) {
     pgEscapeStrings: pgEscapeStringsFor(dialect),
     dollarQuotes: dollarQuotesFor(dialect),
     mysqlDoubleDash: mysqlDoubleDashFor(dialect),
+    nestedComments: nestedCommentsFor(dialect),
   }).replace(/;\s*$/, "");
   const first = (body.match(/^[A-Za-z]+/) || [""])[0].toLowerCase();
   if (!READONLY_KEYWORDS.has(first)) {
@@ -814,6 +821,7 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
     pgEscapeStrings: pgEscapeStringsFor(conn.dialect),
     dollarQuotes: dollarQuotesFor(conn.dialect),
     mysqlDoubleDash: mysqlDoubleDashFor(conn.dialect),
+    nestedComments: nestedCommentsFor(conn.dialect),
   });
   const isDdl = verdict.kind === "ddl" || verdict.kind === "destructive";
   const wCommit = String(confirm || "").toUpperCase() === "YES";

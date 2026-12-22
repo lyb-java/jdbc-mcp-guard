@@ -15,7 +15,7 @@
 
 ```bash
 # 未发布到 npm 前，先用 GitHub Release 的预构建包（或从源码 npm link）
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.0/jdbc-mcp-guard-0.8.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.1/jdbc-mcp-guard-0.8.1.tgz
 # 发布到 npm 后可直接：npm i -g jdbc-mcp-guard  或  npx jdbc-mcp-guard
 
 # 1) 不带 WHERE 的写：在碰到数据库之前就被拒绝
@@ -52,7 +52,7 @@ CLI、MCP 工具和 `--confirm` 走同一份守卫（`write-guard.js`）与同�
 安装方式：从源码 `git clone` 后 `npm install`；或直接安装 GitHub Release 的预构建包：
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.0/jdbc-mcp-guard-0.8.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.1/jdbc-mcp-guard-0.8.1.tgz
 ```
 
 `npm i -g jdbc-mcp-guard` 需要 npm 上已有发布版；本仓库 release 工作流在未配置 `NPM_TOKEN` 时会跳过 npm 发布，所以在此之前请用上面的 Release tarball 或源码安装。

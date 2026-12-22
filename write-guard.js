@@ -176,13 +176,28 @@ function maskLiterals(sql, opts = {}) {
         i = end >= 0 ? end + 2 : src.length;
         continue;
       }
+      // PostgreSQL and SQL Server support NESTED block comments. A single-pass
+      // "ends at first */" masker lets `/* /* */ WHERE 1=1 */` expose a fake
+      // WHERE that the database actually treats as comment content.
       out += "  ";
       i += 2;
-      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
+      let depth = 1;
+      while (i < src.length && depth > 0) {
+        if (opts.nestedComments === true && src[i] === "/" && src[i + 1] === "*") {
+          depth++;
+          out += "  ";
+          i += 2;
+          continue;
+        }
+        if (src[i] === "*" && src[i + 1] === "/") {
+          depth--;
+          out += "  ";
+          i += 2;
+          continue;
+        }
         out += src[i] === "\n" ? "\n" : " ";
         i++;
       }
-      if (i < src.length) { out += "  "; i += 2; }
       continue;
     }
     // 2) 行注释 -- 与 #（MySQL 族）——到行尾，换行保留
@@ -199,10 +214,14 @@ function maskLiterals(sql, opts = {}) {
     }
     // 3) 字符串字面量 '...' / "..."：内容抹空白，引号保留；'' / "" 是转义
     if (ch === "'" || ch === '"') {
-      // PostgreSQL 标准 '...' 不转义反斜杠，但 E'...' 支持；按每个字面量决定。
+      // PostgreSQL 标准 '...' 不转义反斜杠，但 E'...' 与 Unicode 转义串 U&'...' 支持；按每个字面量决定。
       let thisBackslash = backslashEscapes;
       if (!thisBackslash && opts.pgEscapeStrings === true && ch === "'" && i > 0 && (src[i - 1] === "E" || src[i - 1] === "e")) {
         const before = i > 1 ? src[i - 2] : "";
+        if (!before || !/[\p{L}\p{N}\p{M}_$]/u.test(before)) thisBackslash = true;
+      }
+      if (!thisBackslash && opts.pgEscapeStrings === true && ch === "'" && i > 1 && src[i - 1] === "&" && (src[i - 2] === "U" || src[i - 2] === "u")) {
+        const before = i > 2 ? src[i - 3] : "";
         if (!before || !/[\p{L}\p{N}\p{M}_$]/u.test(before)) thisBackslash = true;
       }
       out += ch;
@@ -242,7 +261,8 @@ function classifyStatement(sql, opts = {}) {
  * 校验写语句。
  * @param {string} sql
  * @param {{allowWrite?:boolean, allowDdl?:boolean, allowDestructive?:boolean, connName?:string,
- *          backslashEscapes?:boolean, pgEscapeStrings?:boolean, dollarQuotes?:boolean, mysqlDoubleDash?:boolean}} perms
+ *          backslashEscapes?:boolean, pgEscapeStrings?:boolean, dollarQuotes?:boolean, mysqlDoubleDash?:boolean,
+ *          nestedComments?:boolean}} perms
  * @returns {{kind:"dml"|"ddl"|"destructive", first:string, body:string, masked:string}}
  * @throws {Error} 不满足权限或不合法时
  */
@@ -252,6 +272,7 @@ function assertWriteSafe(sql, perms = {}) {
     pgEscapeStrings: perms.pgEscapeStrings === true,
     dollarQuotes: perms.dollarQuotes === true,
     mysqlDoubleDash: perms.mysqlDoubleDash === true,
+    nestedComments: perms.nestedComments === true,
   }).replace(/;\s*$/, "");
   const body = stripComments(sql).replace(/;\s*$/, ""); // 原文（只去注释），仅用于返回/展示
   const first = (masked.match(/^[A-Za-z]+/) || [""])[0].toLowerCase();

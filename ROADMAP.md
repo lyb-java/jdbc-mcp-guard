@@ -1,10 +1,14 @@
 # Roadmap
 
-## 0.8.0 (current)
+## 0.8.1 (current)
+
+- Nested block comments (PostgreSQL / SQL Server) are masked by depth, closing `/* /* */ WHERE 1=1 */` as comment content; PostgreSQL `U&'...'` Unicode escape strings honor backslash-escaped quotes. 20 read-only guard assertions now.
+
+## 0.8.0
 
 - Read-only guard denylist for side-effecting/high-risk functions (`nextval`, `set_config`, `pg_sleep`, `load_extension`, `SLEEP`, ClickHouse `url()`, Oracle `UTL_*`/`DBMS_*`, …) and row-locking clauses (`FOR UPDATE`/`FOR SHARE`/`WITH (UPDLOCK)`), with literal/comment masking (incl. Oracle `q'[...]'` alternative quoting) so false positives stay low; fixes the q-quote `WHERE` bypass in the write guard.
 - Built-in JDBC driver coordinates pinned to official SHA-256 values by default; `drivers.json.checksums` overrides per filename.
-- 18 new read-only guard assertions (`test/readonly-guard.test.js`); `npm test` now runs read-only guard + 91 write-guard + 31 credential-reference assertions.
+- 18 new read-only guard assertions in 0.8.0 (`test/readonly-guard.test.js`), 20 in 0.8.1; `npm test` now runs read-only guard + 91 write-guard + 31 credential-reference assertions.
 
 ## 0.7.x (2026-12-22)
 
