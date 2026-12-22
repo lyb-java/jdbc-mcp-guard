@@ -133,7 +133,7 @@ jobs:
         env:
           JMG_TEST_MSSQL_HOST: 127.0.0.1
           JMG_TEST_MSSQL_PORT: "1433"
-          JMG_TEST_MSSQL_DATABASE: jmg_test
+          JMG_TEST_MSSQL_DATABASE: master
           JMG_TEST_MSSQL_USER: sa
           JMG_TEST_MSSQL_PASSWORD: "Jmg_Test_2026!Pass"
         run: node test/real-db.test.js
