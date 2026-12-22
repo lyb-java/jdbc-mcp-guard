@@ -30,6 +30,7 @@ jobs:
       - run: npm test
       - run: npm run test:cli
       - run: npm run test:pack
+      - run: npm run test:dockerfile
       - name: Tag matches package.json
         run: |
           node -e '

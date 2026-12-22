@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 — 2026-12-22
+
+- **Fix (Docker image)**: the 0.6.0/0.7.0 image build copied `server.js` but omitted `credential-bridge.js`, so containers failed at startup with `Cannot find module './credential-bridge.js'`. The Dockerfile now copies it.
+- **Guard**: new `npm run test:dockerfile` (`scripts/check-dockerfile.js`, no Docker daemon needed) walks every local module reachable from `server.js` and fails when the Dockerfile does not copy it; wired into the `Packaged-install smoke` CI job and the release verify job.
+- Docs/tarball links bumped to 0.7.1.
+
 ## 0.7.0 — 2026-12-22
 
 - **Credential-bridge hardening compatibility**: requires dsh-credential-bridge 0.5.0+ (0.6.0+ recommended for per-entry allowlists). A 404 from an older broker (`未知路径 /secret`) now reports `凭证桥版本过旧...升级` instead of the misleading "entry missing". 403 allowlist denials from 0.6.0 surface the broker's explanation.

@@ -40,6 +40,7 @@ jobs:
           java-version: 17
       - run: npm ci
       - run: npm run test:pack
+      - run: npm run test:dockerfile
   realdb-mysql:
     name: Real DB (MySQL)
     runs-on: ubuntu-latest
