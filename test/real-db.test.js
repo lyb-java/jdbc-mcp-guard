@@ -176,7 +176,10 @@ function startJmg() {
 
       // Wait for a freshly started service container to accept queries.
       let ready = null;
-      const probeSql = key === "db2" ? "SELECT 1 AS ok FROM SYSIBM.SYSDUMMY1" : "SELECT 1 AS ok";
+      const probeSql =
+        key === "db2" ? "SELECT 1 AS ok FROM SYSIBM.SYSDUMMY1" :
+        key === "dm" || key === "oracle" ? "SELECT 1 AS ok FROM DUAL" :
+        "SELECT 1 AS ok";
       for (let i = 0; i < 80; i++) {
         const probe = await jmg.call("db_query", { connection: rw, sql: probeSql });
         if (!jmg.isErr(probe) && /1/.test(jmg.txt(probe))) { ready = probe; break; }

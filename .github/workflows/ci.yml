@@ -280,22 +280,18 @@ jobs:
     name: Real DB (Dameng DM8)
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    services:
-      db:
-        image: yhl452493373/dm8:dm8_20260710_x86_rh7_64
-        env:
-          CASE_SENSITIVE: "N"
-          CHARSET: "1"
-          DB_NAME: JMG
-          INSTANCE_NAME: JMG
-          SYSDBA_PWD: JmgTest2026
-          SYSAUDITOR_PWD: JmgTest2026
-        ports: ["5236:5236"]
-        options: >-
-          --privileged=true
-          --tmpfs /opt/dmdbms/data:rw,mode=1777
     steps:
       - uses: actions/checkout@v4
+      - name: Start DM8 container
+        run: |
+          mkdir -p "$RUNNER_TEMP/dm-data"
+          chmod 777 "$RUNNER_TEMP/dm-data"
+          docker run -d --name jmg-dm8 --privileged=true \
+            -p 5236:5236 \
+            -v "$RUNNER_TEMP/dm-data:/opt/dmdbms/data" \
+            -e CASE_SENSITIVE=N -e CHARSET=1 -e DB_NAME=JMG -e INSTANCE_NAME=JMG \
+            -e SYSDBA_PWD=JmgTest2026 -e SYSAUDITOR_PWD=JmgTest2026 \
+            yhl452493373/dm8:dm8_20260710_x86_rh7_64
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -316,3 +312,6 @@ jobs:
           JMG_TEST_DM_DRIVER: dm.jdbc.driver.DmDriver
           JMG_TEST_DM_SCHEMA: SYSDBA
         run: node test/real-db.test.js
+      - name: Stop DM8 container
+        if: always()
+        run: docker rm -f jmg-dm8 || true
