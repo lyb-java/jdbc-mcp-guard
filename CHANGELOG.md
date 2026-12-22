@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 — 2026-12-22
+
+- **Read-only guard hardening**: `db_query` now rejects side-effecting / high-risk function calls on the masked SQL body — PostgreSQL `nextval`/`setval`/`pg_sleep`/`pg_advisory_*`/`pg_terminate_backend`/`dblink`/`lo_import`/…, MySQL `SLEEP`/`BENCHMARK`/`GET_LOCK`, SQLite `load_extension`/`writefile`/`readfile`, H2 `CSVREAD`/`CSVWRITE`/`FILE_READ`/`LINK_SCHEMA`/`RUNSCRIPT`, ClickHouse `url()`/`file()`/`s3()`/… table functions, Oracle `UTL_*`/`DBMS_*` package calls, SQL Server `OPENROWSET`/`OPENQUERY`/`xp_cmdshell`. Column names, string literals and comments that merely contain those words stay allowed. Named denylist, not a proof; read-only DB accounts remain the hard boundary.
+- **Read-only guard rejects row-locking clauses**: `FOR UPDATE` / `FOR SHARE` / `FOR NO KEY UPDATE` / `FOR KEY SHARE`, MySQL `LOCK IN SHARE MODE`, SQL Server `WITH (UPDLOCK|HOLDLOCK|TABLOCKX|…)`; SQL Server `WITH (NOLOCK)` and `FOR JSON` stay allowed.
+- **Oracle alternative quoting (`q'[...]'` / `q'{...}'` / `nq'...'`) is now masked as a literal** using its real closing delimiter. Previously `UPDATE t SET c = q'[it's WHERE 1=1]'` closed the mask at the baked-in apostrophe and the fake `WHERE` passed the full-table write check.
+- **Supply-chain pinning**: all built-in JDBC driver coordinates are verified against official SHA-256 values during auto-download by default (`DEFAULT_DRIVER_SHA256`, covering DM/MySQL/PostgreSQL/SQL Server/Oracle/SQLite/DB2/ClickHouse/Trino/Presto/H2 + slf4j); `drivers.json.checksums` overrides per filename; unpinned custom jars still print their hash on stderr.
+- **Tests/docs**: new `test/readonly-guard.test.js` (18 assertions: side-effect functions, row locks, Oracle q-quote masking, no false positives on literals/comments/columns, pin sanity), `npm test` now includes it; README/zh, SECURITY, docs/security-model, ROADMAP updated. Public behavior without `passwordRef` is otherwise unchanged (overly broad read-only queries using those functions are intentionally rejected).
+
 ## 0.7.1 — 2026-12-22
 
 - **Fix (Docker image)**: the 0.6.0/0.7.0 image build copied `server.js` but omitted `credential-bridge.js`, so containers failed at startup with `Cannot find module './credential-bridge.js'`. The Dockerfile now copies it.

@@ -1,6 +1,18 @@
 # Roadmap
 
-## 0.6.0 (current)
+## 0.8.0 (current)
+
+- Read-only guard denylist for side-effecting/high-risk functions (`nextval`, `set_config`, `pg_sleep`, `load_extension`, `SLEEP`, ClickHouse `url()`, Oracle `UTL_*`/`DBMS_*`, …) and row-locking clauses (`FOR UPDATE`/`FOR SHARE`/`WITH (UPDLOCK)`), with literal/comment masking (incl. Oracle `q'[...]'` alternative quoting) so false positives stay low; fixes the q-quote `WHERE` bypass in the write guard.
+- Built-in JDBC driver coordinates pinned to official SHA-256 values by default; `drivers.json.checksums` overrides per filename.
+- 18 new read-only guard assertions (`test/readonly-guard.test.js`); `npm test` now runs read-only guard + 91 write-guard + 31 credential-reference assertions.
+
+## 0.7.x (2026-12-22)
+
+- Docker image fix (`credential-bridge.js` was missing from the image) plus `npm run test:dockerfile` dependency-walk guard.
+- Real-database CI matrix: MySQL 8.4, PostgreSQL 16, SQL Server 2022 (`test/real-db.test.js`, `npm run test:realdb`).
+- Credential-bridge hardening compatibility: old-broker 404 upgrade hint, output-cap fail-loud (`JMG_MAX_OUTPUT_BYTES`), rotation pool-key tests, SECURITY.md + bilingual quickstart.
+
+## 0.6.0
 
 - Optional `passwordRef` integration with dsh-credential-bridge (password stays in the vault; JMG receives it over loopback and passes it to the Java bridge on stdin).
 - Configuration-only DSH plugin bundle (`dsh.bundle` + `@deepseek-ai/dsh-mcp-client`), marketplace-ready metadata and icon.
@@ -16,10 +28,10 @@
 
 ## Next (production-grade gates)
 
-- **Real-database integration matrix** in CI (MySQL/TiDB, PostgreSQL, SQL Server, DM8, Oracle, DB2, ClickHouse) — still missing; SQLite + H2 alone are not enough for a production-grade claim.
-- **English i18n** — user-facing messages are currently Chinese; add a message catalog and `JMG_LANG`.
+- **More real-database coverage**: DM8, Oracle, DB2, ClickHouse, Trino remain manual-only (MySQL/PostgreSQL/SQL Server now run in CI).
+- **English i18n** — user-facing messages are currently Chinese; add a message catalog and `JMG_LANG` (docs/metadata are already bilingual).
 - **HTTP/SSE transport** with token auth, for remote/team deployments.
-- Broader SQL guard coverage (side-effecting functions, row-locking clauses, procedural bodies) and/or an optional AST parser for writable connections.
+- Broader SQL guard coverage beyond the current denylist: procedural bodies, unknown/UDF side effects, vendor-specific quoting not yet handled, and/or an optional AST parser for writable connections.
 - Statement-level cancel on timeout (abort the JDBC statement, not just the MCP request).
 
 ## Non-goals

@@ -50,6 +50,26 @@ const ALWAYS_FORBIDDEN = /\b(grant|revoke|call|exec|execute|attach|detach|vacuum
  */
 const FILE_IO = /\b(load_file|outfile|dumpfile|lo_import|lo_export|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir)\b|\bload\s+data\b|(?:^|;)\s*copy\b/i;
 
+/**
+ * 只读守卫额外禁止的有副作用 / 高风险函数调用（必须排除字面量与注释，在掩码 body 上匹配）。
+ * 覆盖：序列/锁/休眠/复制与通知（PG）、MySQL 锁与 DoS、SQLite 文件与扩展加载、H2 文件读取、
+ * ClickHouse 表函数外带、Oracle UTL_/DBMS_ 包、SQL Server 远程数据与扩展过程。只挡「函数调用」形式（名字后紧跟 `(`），
+ * 不拦同名列或字符串字面量。
+ */
+const READONLY_DANGEROUS_FUNCS =
+  /\b(?:nextval|setval|set_config|pg_sleep|pg_sleep_for|pg_sleep_until|pg_advisory_lock|pg_advisory_lock_shared|pg_advisory_xact_lock|pg_advisory_xact_lock_shared|pg_try_advisory_lock|pg_try_advisory_xact_lock|pg_advisory_unlock|pg_advisory_unlock_all|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_start_backup|pg_stop_backup|pg_create_restore_point|pg_logical_emit_message|pg_notify|dblink|dblink_exec|dblink_connect|dblink_connect_u|dblink_disconnect|lo_import|lo_export|lo_unlink|lo_create|lo_put|lo_from_bytea|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir|pg_stat_file|sleep|benchmark|get_lock|release_lock|release_all_locks|master_pos_wait|sys_exec|sys_eval|xp_cmdshell|openrowset|openquery|opendatasource|load_extension|writefile|readfile|csvread|csvwrite|file_read|file_write|link_schema|runscript|url|file|s3|remote|remoteSecure|hdfs|jdbc|odbc|azureBlobStorage|executable|utl_http|utl_https|utl_file|utl_tcp|utl_smtp|utl_inaddr|dbms_java|dbms_scheduler|dbms_pipe|dbms_lock|dbms_file_transfer|dbms_lob|dbms_aq)\s*\(/i;
+
+/** Oracle 包调用形如 pkg.function(...)（点号隔开）；单名函数规则匹配不到，单独拦。 */
+const READONLY_DANGEROUS_PACKAGES =
+  /\b(?:utl_http|utl_https|utl_file|utl_tcp|utl_smtp|utl_inaddr|dbms_java|dbms_scheduler|dbms_pipe|dbms_lock|dbms_file_transfer|dbms_lob|dbms_aq)(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_$]*)?\s*\(/i;
+
+/**
+ * 只读守卫禁止的加锁子句：SELECT ... FOR UPDATE/SHARE（含 PG 的 FOR NO KEY UPDATE / FOR KEY SHARE）、
+ * MySQL 的 LOCK IN SHARE MODE、SQL Server 的 WITH (UPDLOCK/HOLDLOCK/TABLOCKX/...)。同样只看掩码 body。
+ */
+const READONLY_ROW_LOCKING =
+  /\bfor\s+(?:update|share|no\s+key\s+update|key\s+share)\b|\block\s+in\s+share\s+mode\b|\bwith\s*\([^)]*\b(?:updlock|holdlock|tablockx|tablock|paglock|rowlock|ranglock|xlock)\b[^)]*\)/i;
+
 /** 只剥注释、不动字面量：仅用于返回给调用方展示的原始 body，不参与判定 */
 function stripComments(sql) {
   return String(sql || "")
@@ -97,6 +117,37 @@ function maskLiterals(sql, opts = {}) {
           i += tag.length;
         }
         continue;
+      }
+    }
+    // 0b) Oracle alternative quoting: q'[...]' q'{...}' q'(...)' q'<...>' q'!...!' (also nq' / NQ').
+    //     The delimiter selects the closing pair; a plain ' inside the body is content, not a terminator.
+    //     Without this, `UPDATE t SET c = q'[it's WHERE 1=1]'` closed the mask at the apostrophe and
+    //     let the baked-in "WHERE" fool the full-table write check.
+    if (ch === "q" || ch === "Q" || ch === "n" || ch === "N") {
+      const precededByIdent = i > 0 && /[\p{L}\p{N}_$#]/u.test(src[i - 1]);
+      const qAt = ch === "q" || ch === "Q" ? i : i + 1;
+      const isQPrefix =
+        !precededByIdent &&
+        (src[qAt] === "q" || src[qAt] === "Q") &&
+        src[qAt + 1] === "'" &&
+        (qAt === i || ch === "n" || ch === "N");
+      if (isQPrefix) {
+        const delim = src[qAt + 2];
+        if (delim && delim !== "\n" && delim !== "\r") {
+          const closer = delim === "[" ? "]" : delim === "{" ? "}" : delim === "<" ? ">" : delim === "(" ? ")" : delim;
+          let j = qAt + 3;
+          let end = src.length;
+          while (j < src.length) {
+            if (src[j] === closer && src[j + 1] === "'") {
+              end = j + 2;
+              break;
+            }
+            j++;
+          }
+          for (let k = i; k < end; k++) out += src[k] === "\n" ? "\n" : " ";
+          i = end;
+          continue;
+        }
       }
     }
     // 1) 块注释 /* ... */（未闭合则吃到结尾）
@@ -251,4 +302,13 @@ function assertWriteSafe(sql, perms = {}) {
   );
 }
 
-module.exports = { assertWriteSafe, classifyStatement, maskLiterals, FILE_IO, DML_KEYWORDS };
+module.exports = {
+  assertWriteSafe,
+  classifyStatement,
+  maskLiterals,
+  FILE_IO,
+  DML_KEYWORDS,
+  READONLY_DANGEROUS_FUNCS,
+  READONLY_DANGEROUS_PACKAGES,
+  READONLY_ROW_LOCKING,
+};

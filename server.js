@@ -33,7 +33,7 @@ const https = require("https");
 const crypto = require("crypto");
 const { tryDaemonQuery, tryDaemonWrite, poolStats } = require("./daemon-path.js");
 const { buildSchemaSql, buildSearchSql, cacheGet, cacheSet, cacheClear, keyOf } = require("./schema-cache.js");
-const { assertWriteSafe, classifyStatement, maskLiterals, FILE_IO } = require("./write-guard.js");
+const { assertWriteSafe, classifyStatement, maskLiterals, FILE_IO, READONLY_DANGEROUS_FUNCS, READONLY_DANGEROUS_PACKAGES, READONLY_ROW_LOCKING } = require("./write-guard.js");
 const { bridgeJarPath } = require("./java-bridge.js");
 const { buildIndexSql } = require("./index-meta.js");
 const { buildExplainSql } = require("./explain.js");
@@ -137,6 +137,27 @@ const DRIVER_SPECS = {
   h2: { coords: ["com.h2database:h2:2.3.232"], m2: ["com", "h2database", "h2", "*", "*.jar"] },
 };
 
+/**
+ * SHA-256 of the official jars for every built-in driver coordinate
+ * (computed from Maven Central / the vendor-published checksum). Automatic
+ * downloads are verified against these by default; drivers.json `checksums`
+ * can override a filename (for example when pointing at a different jar).
+ */
+const DEFAULT_DRIVER_SHA256 = Object.freeze({
+  "DmJdbcDriver18-8.1.3.62.jar": "327bade775f4f15b97618bc9736a4625def52701cf53f5ef5ad72580797e6e45",
+  "sqlite-jdbc-3.46.1.0.jar": "6dc7464e3803648d3ff18a7359bab6adf079fcd8495b18991f6f5edcb8ac6e3b",
+  "slf4j-api-2.0.16.jar": "a12578dde1ba00bd9b816d388a0b879928d00bab3c83c240f7013bf4196c579a",
+  "h2-2.3.232.jar": "8dae62d22db8982c3dcb3826edb9c727c5d302063a67eef7d63d82de401f07d3",
+  "mysql-connector-j-9.1.0.jar": "8776e2ebc46072c9a47ea59d98298c4273bd9f16a7b26b5dfa4744535aa26c62",
+  "postgresql-42.7.4.jar": "188976721ead8e8627eb6d8389d500dccc0c9bebd885268a3047180274a6031e",
+  "mssql-jdbc-12.8.1.jre11.jar": "e6933c0711e598a224060e52ed31392f720a4a7664e85d8ae37c52a85b67ebb0",
+  "ojdbc11-23.5.0.24.07.jar": "2cc69b821da842c5f5be8877444631cf9fa89561f1f6f5ad7bf1293eb669fc27",
+  "jcc-11.5.9.0.jar": "3d7ddbfe04b63cc349fe6cc7f5aaf92cf21a1a11dd57225298aa716f9f4ecda4",
+  "clickhouse-jdbc-0.6.5-all.jar": "de34f73b2774a5fa8dcc011ef5646fb7785079f9c7ce9f9064f27fe2710122c1",
+  "trino-jdbc-451.jar": "a33af3d0e2e58856368778aff9b0ac1419e7f6ceb6cfaa15ed45a37e36d0cf42",
+  "presto-jdbc-0.287.jar": "e40328a85e0a9a132ba08c3d94d0c7ac8d186a99cc71caec53c71ceca7891dcc",
+});
+
 // 方言别名 → 驱动键
 const DIALECT_TO_DRIVER = {
   dm: "dm", dameng: "dm",
@@ -174,8 +195,13 @@ function driverSettings() {
     aliases: cfg.aliases || {},
     repos: Array.isArray(cfg.repos) && cfg.repos.length ? cfg.repos : DEFAULT_REPOS,
     autoDownload: cfg.autoDownload !== false,
-    // P1-5：可选完整性清单（jar 文件名 → sha256）；命中即强校验，未配置时下载后把实际 sha256 打到 stderr
-    checksums: cfg.checksums && typeof cfg.checksums === "object" && !Array.isArray(cfg.checksums) ? cfg.checksums : {},
+    // Built-in driver coordinates are pinned to the official SHA-256 by
+    // default; drivers.json `checksums` can override per filename (or pin an
+    // alias/custom coordinate). Unknown filenames are reported on download.
+    checksums: {
+      ...DEFAULT_DRIVER_SHA256,
+      ...(cfg.checksums && typeof cfg.checksums === "object" && !Array.isArray(cfg.checksums) ? cfg.checksums : {}),
+    },
   };
 }
 
@@ -247,7 +273,7 @@ function downloadTo(url, dest, depth = 0, opts = {}) {
               fs.unlink(tmp, () => {});
               return reject(new Error("下载内容不是 ZIP/JAR（缺少 PK 魔数），已丢弃"));
             }
-            // P1-5：记 sha256；drivers.json 配了 checksums[文件名] 就强校验，没配则打 stderr 留痕
+            // 记 sha256；内置坐标默认用 DEFAULT_DRIVER_SHA256 强校验；自定义坐标可用 drivers.json checksums 覆盖
             const sha256 = crypto.createHash("sha256").update(fs.readFileSync(tmp)).digest("hex");
             const expected = opts && opts.expectedSha256 ? String(opts.expectedSha256).trim().toLowerCase() : "";
             if (expected && expected !== sha256) {
@@ -255,7 +281,7 @@ function downloadTo(url, dest, depth = 0, opts = {}) {
               return reject(new Error(`sha256 校验失败（${path.basename(dest)}）：期望 ${expected}，实际 ${sha256}`));
             }
             if (!expected) {
-              process.stderr.write("[jdbc-mcp-guard] 驱动 " + path.basename(dest) + " 下载完成 sha256=" + sha256 + "（drivers.json 未配置 checksums，跳过校验）\n");
+              process.stderr.write("[jdbc-mcp-guard] 驱动 " + path.basename(dest) + " 下载完成 sha256=" + sha256 + "（无内置 pin / drivers.json 未配置 checksums，跳过校验）\n");
             }
             fs.renameSync(tmp, dest);
             resolve(dest);
@@ -456,12 +482,22 @@ function assertReadOnly(sql, dialect) {
         `写操作（INSERT/UPDATE/DELETE/DDL）请人工在数据库客户端执行。`
     );
   }
+  if (READONLY_ROW_LOCKING.test(body)) {
+    throw new Error(
+      "只读守卫拒绝执行：检测到加锁子句（FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE / SQL Server WITH (UPDLOCK) 等），只读连接不允许加锁。"
+    );
+  }
   if (WRITE_KEYWORDS.test(body)) {
     throw new Error("只读守卫拒绝执行：语句里含写/DDL 关键字（如 WITH ... DELETE 这类变体也会被拦）。写操作请人工在数据库客户端执行。");
   }
   // P1-2：文件 I/O / 服务端文件外带与写守卫对称（INTO OUTFILE / LOAD_FILE / COPY / pg_read_file …）
   if (FILE_IO.test(body)) {
     throw new Error("只读守卫拒绝执行：语句里含文件 I/O / 服务端文件读取关键字（INTO OUTFILE / LOAD_FILE / COPY / pg_read_file 等），一律不放行。");
+  }
+  if (READONLY_DANGEROUS_FUNCS.test(body) || READONLY_DANGEROUS_PACKAGES.test(body)) {
+    throw new Error(
+      "只读守卫拒绝执行：语句调用了有副作用/高风险函数（如 nextval / setval / pg_sleep / load_extension / url() / dbms_* 等），只读查询不允许。"
+    );
   }
   // PostgreSQL / SQL Server 的 SELECT ... INTO 会建表并写入；MySQL 的 INTO @var 也会改会话状态。
   if (/\binto\b/i.test(body)) {
@@ -1313,4 +1349,4 @@ if (require.main === module) {
 }
 
 // CLI（cli.js）复用同一套查询/写入/守卫/审计实现
-module.exports = { run, runQuery, runWrite, listConnections, resolveConnection, auditNote };
+module.exports = { run, runQuery, runWrite, listConnections, resolveConnection, auditNote, assertReadOnly, DEFAULT_DRIVER_SHA256 };

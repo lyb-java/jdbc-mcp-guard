@@ -15,7 +15,7 @@
 
 ```bash
 # 未发布到 npm 前，先用 GitHub Release 的预构建包（或从源码 npm link）
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.7.1/jdbc-mcp-guard-0.7.1.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.0/jdbc-mcp-guard-0.8.0.tgz
 # 发布到 npm 后可直接：npm i -g jdbc-mcp-guard  或  npx jdbc-mcp-guard
 
 # 1) 不带 WHERE 的写：在碰到数据库之前就被拒绝
@@ -52,7 +52,7 @@ CLI、MCP 工具和 `--confirm` 走同一份守卫（`write-guard.js`）与同�
 安装方式：从源码 `git clone` 后 `npm install`；或直接安装 GitHub Release 的预构建包：
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.7.1/jdbc-mcp-guard-0.7.1.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.0/jdbc-mcp-guard-0.8.0.tgz
 ```
 
 `npm i -g jdbc-mcp-guard` 需要 npm 上已有发布版；本仓库 release 工作流在未配置 `NPM_TOKEN` 时会跳过 npm 发布，所以在此之前请用上面的 Release tarball 或源码安装。
@@ -128,7 +128,7 @@ MCP 客户端配置：
 ## 安全模型
 
 1. 第一条防线是**数据库账号权限**：只读连接就用只读账号；
-2. 第二条是掩码后的 SQL 门禁（WHERE/多语句/禁词/文件 IO）；
+2. 第二条是掩码后的 SQL 门禁（WHERE/多语句/禁词/文件 IO；只读查询另拦副作用函数如 `nextval`/`pg_sleep`/`load_extension`/ClickHouse `url()` 与加锁子句 `FOR UPDATE`/`WITH (UPDLOCK)` 等，字面量（含 Oracle `q'[...]'` 替代引号）与注释里出现这些词不误杀）；
 3. 第三条是执行级保险（预演回滚、maxAffected、confirm）；
 4. 第四条是审计（含被拒写）。
 

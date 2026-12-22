@@ -7,7 +7,7 @@ jdbc-mcp-guard assumes the model is **untrusted**: it may be wrong, may be promp
 | Layer | What it does | Where |
 |---|---|---|
 | 1. Database account | The account's own privileges are the real boundary. Use a read-only account where possible. | database |
-| 2. Statement gate | Rejects writes before they are sent: permission tier, missing `WHERE`, multi-statement, forbidden keywords/file I/O | `write-guard.js` |
+| 2. Statement gate | Rejects writes before they are sent: permission tier, missing `WHERE`, multi-statement, forbidden keywords/file I/O; read-only queries also reject named side-effecting functions and row-locking clauses | `write-guard.js` / `server.js` |
 | 3. Execution guards | DML dry-run (execute + rollback + row count), DDL static-only preview, `maxAffected` rollback, explicit `confirm: "YES"` | `server.js` / `db/DbQuery.java` |
 | 4. Audit | Every write attempt — committed, rolled back, rejected — appended to `audit.jsonl` | `server.js` |
 
@@ -22,6 +22,8 @@ All checks run on a **masked** copy of the SQL: block comments, string literals 
 | `UPDATE t SET note='x\\' WHERE 1=1 #'` | rejected — MySQL backslash escape is handled per dialect |
 | `DELETE FROM t WHERE id=1; DROP TABLE t` | rejected — multi-statement |
 | `SELECT load_file('/etc/passwd')` | rejected — file I/O, read path included |
+| `SELECT nextval('s')` / `SELECT pg_sleep(10)` | rejected on `db_query` — side-effecting / high-risk function |
+| `SELECT * FROM t FOR UPDATE` / `WITH (UPDLOCK)` | rejected on `db_query` — row/table locking clause |
 | `GRANT ...` / `CALL proc()` | always rejected |
 
 Allowed only when the connection has the matching tier and the statement is a single, well-formed statement.
@@ -72,10 +74,10 @@ This catches the "`WHERE 1=1`" class of mistakes even when a `WHERE` is present.
 ## Known limitations
 
 - The gate is a **lexer-level** checker, not a SQL parser. It is deliberately conservative: false rejections are acceptable, false accepts are not. Do not treat it as a replacement for database permissions or a read-only replica.
-- The masker handles standard single/double-quoted literals, PostgreSQL dollar-quoted strings (`$$...$$`, `$tag$...$tag$`, including Unicode tags), PostgreSQL `E'...'` escape strings, MySQL/MariaDB executable comments (`/*! ... */`, `/*M! ... */`), and MySQL's rule that `--` starts a comment only when followed by whitespace/control or end-of-line. Executable-comment bodies and dollar-quoted strings are treated as SQL/literals respectively, so they cannot hide `WHERE`, `OUTFILE`, or write keywords.
-- Read-only paths reject file-I/O markers and `SELECT ... INTO` (table/file/session variable). They do **not** interpret side-effecting functions called from `SELECT` (for example `pg_sleep`, `nextval`, `set_config`, advisory locks) or row-locking clauses such as `SELECT ... FOR UPDATE`; use a read-only database account/replica for a hard guarantee.
+- The masker handles standard single/double-quoted literals, PostgreSQL dollar-quoted strings (`$$...$$`, `$tag$...$tag$`, including Unicode tags), PostgreSQL `E'...'` escape strings, **Oracle alternative quoting** (`q'[...]'`, `q'{...}'`, `q'(...)'`, `q'<...>'`, `q'!...!'`, also `nq'…'`) using its real closing delimiter, MySQL/MariaDB executable comments (`/*! ... */`, `/*M! ... */`), and MySQL's rule that `--` starts a comment only when followed by whitespace/control or end-of-line. Executable-comment bodies and dollar-quoted strings are treated as SQL/literals respectively, so they cannot hide `WHERE`, `OUTFILE`, or write keywords, and a `WHERE` baked into an Oracle q-quote literal can no longer satisfy the full-table write check.
+- Read-only paths reject file-I/O markers, `SELECT ... INTO`, row-locking clauses (`FOR UPDATE` / `FOR SHARE` / `FOR NO KEY UPDATE` / `FOR KEY SHARE` / `LOCK IN SHARE MODE` / SQL Server `WITH (UPDLOCK|HOLDLOCK|TABLOCKX|...)`) and a curated list of side-effecting or high-risk functions by name (`nextval`/`setval`/`set_config`/`pg_sleep`/`pg_advisory_*`/`pg_terminate_backend`/`dblink`/`lo_import`/`SLEEP`/`BENCHMARK`/`GET_LOCK`/`load_extension`/`writefile`/`readfile`/`CSVREAD`/`CSVWRITE`/`FILE_READ`/ClickHouse `url()`/`file()`/`s3()`/…/Oracle `UTL_*`/`DBMS_*` package calls/`OPENROWSET`/`OPENQUERY`/`xp_cmdshell`). The list is a denylist, not a proof: user-defined functions, `generate_series`-style resource abuse and vendor-specific functions not listed here are not detected. Use a read-only database account/replica for a hard guarantee.
 - Procedural bodies (`BEGIN ... END`) are not supported; `CALL` / `EXEC` are always rejected.
-- Vendor-specific alternative quoting forms not listed above (for example Oracle `q'[...]'`) and procedural languages are outside this lexer; keep writable permissions off for dialects that depend on them, or put a real SQL parser in front.
+- Vendor-specific quoting forms not listed above and procedural languages are outside this lexer; keep writable permissions off for dialects that depend on them, or put a real SQL parser in front.
 - The audit is local, append-only and best-effort: if the disk is unwritable, the error is reported in the tool result but the write is not blocked. Ship the audit file to a log collector if you need compliance-grade retention.
 
 ## Recommended setup
