@@ -248,12 +248,12 @@ function startJmg() {
         continue;
       }
 
-      r = await jmg.call("db_query", { connection: rw, sql: `CREATE TABLE ${table} (id INT PRIMARY KEY, v VARCHAR(50))` });
+      r = await jmg.call("db_query", { connection: rw, sql: `CREATE TABLE ${table} (id INT NOT NULL PRIMARY KEY, v VARCHAR(50))` });
       check(`${key}: 只读工具拒绝 DDL`, jmg.isErr(r), jmg.txt(r).slice(0, 160));
 
       r = await jmg.call("db_execute", {
         connection: rw,
-        sql: `CREATE TABLE ${table} (id INT PRIMARY KEY, v VARCHAR(50))`,
+        sql: `CREATE TABLE ${table} (id INT NOT NULL PRIMARY KEY, v VARCHAR(50))`,
         reason: "real-db CI matrix: create test table",
         confirm: "YES",
       });
