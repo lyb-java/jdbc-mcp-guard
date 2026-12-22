@@ -40,3 +40,100 @@ jobs:
           java-version: 17
       - run: npm ci
       - run: npm run test:pack
+  realdb-mysql:
+    name: Real DB (MySQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: jmg_test_pw
+          MYSQL_DATABASE: jmg_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pjmg_test_pw"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run MySQL integration suite
+        env:
+          JMG_TEST_MYSQL_HOST: 127.0.0.1
+          JMG_TEST_MYSQL_PORT: "3306"
+          JMG_TEST_MYSQL_DATABASE: jmg_test
+          JMG_TEST_MYSQL_USER: root
+          JMG_TEST_MYSQL_PASSWORD: jmg_test_pw
+        run: node test/real-db.test.js
+  realdb-postgres:
+    name: Real DB (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: jmg_test_pw
+          POSTGRES_DB: jmg_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U postgres -d jmg_test"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run PostgreSQL integration suite
+        env:
+          JMG_TEST_POSTGRES_HOST: 127.0.0.1
+          JMG_TEST_POSTGRES_PORT: "5432"
+          JMG_TEST_POSTGRES_DATABASE: jmg_test
+          JMG_TEST_POSTGRES_USER: postgres
+          JMG_TEST_POSTGRES_PASSWORD: jmg_test_pw
+        run: node test/real-db.test.js
+  realdb-mssql:
+    name: Real DB (SQL Server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Express
+          MSSQL_SA_PASSWORD: "Jmg_Test_2026!Pass"
+        ports: ["1433:1433"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run SQL Server integration suite
+        env:
+          JMG_TEST_MSSQL_HOST: 127.0.0.1
+          JMG_TEST_MSSQL_PORT: "1433"
+          JMG_TEST_MSSQL_DATABASE: jmg_test
+          JMG_TEST_MSSQL_USER: sa
+          JMG_TEST_MSSQL_PASSWORD: "Jmg_Test_2026!Pass"
+        run: node test/real-db.test.js

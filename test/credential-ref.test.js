@@ -67,6 +67,7 @@ const TOKEN = "fake-broker-token-" + process.pid;
 let brokerMode = "ok";
 let secretRequests = 0;
 let lastSecretRequest = null;
+let currentSecret = SECRET;
 const broker = http.createServer((req, res) => {
   const send = (status, obj) => {
     const body = Buffer.from(JSON.stringify(obj), "utf8");
@@ -85,9 +86,10 @@ const broker = http.createServer((req, res) => {
     if (brokerMode === "locked") return send(423, { error: "凭证库已锁定" });
     if (brokerMode === "disabled") return send(403, { error: "凭证密码释放已被禁用" });
     if (brokerMode === "missing") return send(404, { error: "条目不存在" });
+    if (brokerMode === "old-broker") return send(404, { error: "未知路径 /secret" });
     if (brokerMode === "echo-secret") return send(500, { error: "internal boom " + SECRET });
     if (body.entry !== "db/sqlite") return send(404, { error: "条目不存在" });
-    send(200, { ok: true, entry: body.entry, password: SECRET });
+    send(200, { ok: true, entry: body.entry, password: currentSecret });
   });
 });
 
@@ -169,6 +171,16 @@ function startJmg(extraEnv = {}) {
   check("连接配置只保存 passwordRef、不保存密码", !fs.readFileSync(refConn, "utf8").includes(SECRET));
   check("测试夹具同时创建了 plain/both 配置", fs.existsSync(plainConn) && fs.existsSync(both) && fs.existsSync(wrongEntry));
 
+  const { connectionPoolKey } = require("../java-runner.js");
+  const ROTATED_SECRET = "JMG-rotated-secret-7pR!";
+  check(
+    "密码轮换改变 JDBC 连接池 key（同密码稳定、不同密码不同）",
+    connectionPoolKey({ url: "jdbc:sqlite:a", user: "u", password: SECRET }) !==
+      connectionPoolKey({ url: "jdbc:sqlite:a", user: "u", password: ROTATED_SECRET }) &&
+      connectionPoolKey({ url: "jdbc:sqlite:a", user: "u", password: SECRET }) ===
+        connectionPoolKey({ url: "jdbc:sqlite:a", user: "u", password: SECRET })
+  );
+
   console.log("== 常驻 JVM 路径（daemon）==");
   const daemon = startJmg();
   try {
@@ -221,10 +233,27 @@ function startJmg(extraEnv = {}) {
     check("条目不存在时给出清晰错误", daemon.isErr(r) && /条目不存在/.test(daemon.txt(r)), daemon.txt(r).slice(0, 200));
     brokerMode = "ok";
 
+    brokerMode = "old-broker";
+    r = await daemon.call("db_query", { connection: "ref", sql: "SELECT 1" });
+    check("旧版凭证桥（/secret 未知路径）提示升级", daemon.isErr(r) && /版本过旧/.test(daemon.txt(r)) && /升级/.test(daemon.txt(r)), daemon.txt(r).slice(0, 200));
+    brokerMode = "ok";
+
+    // Password rotation: the next operation re-fetches the new secret (and the
+    // daemon pool key changes, so a new JDBC connection is opened).
+    const beforeRotate = secretRequests;
+    currentSecret = ROTATED_SECRET;
+    r = await daemon.call("db_query", { connection: "ref", sql: "SELECT 5 AS ok" });
+    check(
+      "密码轮换后再次取密并查询成功",
+      !daemon.isErr(r) && /5/.test(daemon.txt(r)) && secretRequests > beforeRotate,
+      daemon.txt(r).slice(0, 200)
+    );
+
     // Password must not appear in any tool response or audit log.
     const auditFile = path.join(HOME, "audit.jsonl");
     const auditRaw = fs.existsSync(auditFile) ? fs.readFileSync(auditFile, "utf8") : "";
     check("审计日志不含密码", auditRaw.length > 0 && !auditRaw.includes(SECRET));
+    check("审计日志不含轮换后的密码", !auditRaw.includes(ROTATED_SECRET));
     check("审计记录参考连接写入", auditRaw.includes('"connection":"ref"'));
 
     // error redaction: a broker 500 whose error text contains the secret must be redacted by JMG.
@@ -232,6 +261,7 @@ function startJmg(extraEnv = {}) {
     r = await daemon.call("db_query", { connection: "ref", sql: "SELECT 4" });
     check("broker 500 响应体不回显、不泄漏密码", daemon.isErr(r) && !daemon.txt(r).includes(SECRET), daemon.txt(r).slice(0, 200));
     brokerMode = "ok";
+    currentSecret = SECRET;
   } finally {
     daemon.srv.kill();
   }
@@ -249,6 +279,21 @@ function startJmg(extraEnv = {}) {
     check("一次性路径结果不含密码", !one.txt(r).includes(SECRET));
   } finally {
     one.srv.kill();
+  }
+
+  console.log("== 一次性路径输出上限（不得静默截断）==");
+  const small = startJmg({ JMG_NO_DAEMON: "1", JMG_MAX_OUTPUT_BYTES: "64" });
+  try {
+    await small.init();
+    let r = await small.call("db_query", { connection: "ref", sql: "SELECT 'abcdefghij' AS v, 'klmnopqrst' AS w, 'uvwxyz0123' AS x, '456789ABCD' AS y, 'EFGHIJKLMN' AS z" });
+    check("超过输出上限时明确报错而非静默截断", small.isErr(r) && /输出超过/.test(small.txt(r)), small.txt(r).slice(0, 200));
+    check("被截断的输出不会回传给模型", !small.txt(r).includes("abcdefghij"));
+  } finally {
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, 5000);
+      small.srv.once("exit", () => { clearTimeout(t); resolve(); });
+      small.srv.kill();
+    });
   }
 
   console.log(`\n== 结果：${pass} PASS / ${fail} FAIL ==`);

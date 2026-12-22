@@ -1,6 +1,6 @@
 {
   "name": "jdbc-mcp-guard",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "MCP gateway for any JDBC database: read-only queries, tiered writes (DML / DDL / destructive), full audit, optional dsh-credential-bridge password references, and a DSH plugin bundle. Works with DM, MySQL, PostgreSQL, Oracle, SQL Server, Kingbase, openGauss, OceanBase, ClickHouse, DB2 and any JDBC driver.",
   "mcpName": "io.github.lyb-java/jdbc-mcp-guard",
   "license": "MIT",
@@ -31,6 +31,7 @@
     "examples/",
     "docs/",
     "assets/",
+    "SECURITY.md",
     "locale/*.json",
     "cordis.patch.yml",
     "icon.svg",
@@ -46,7 +47,8 @@
     "selfcheck": "node scripts/selfcheck.js",
     "migrate:from-dsh": "node scripts/migrate-from-dsh.js",
     "docker:smoke": "node scripts/docker-smoke.js",
-    "test:cli": "node test/cli.js"
+    "test:cli": "node test/cli.js",
+    "test:realdb": "node test/real-db.test.js"
   },
   "engines": {
     "node": ">=20",

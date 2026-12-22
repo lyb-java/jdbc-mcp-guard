@@ -16,7 +16,7 @@ Works with any JDBC driver: **Dameng (DM8), MySQL / MariaDB / TiDB / OceanBase /
 ## 30 seconds
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.7.0/jdbc-mcp-guard-0.7.0.tgz
 # (or `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` once the package is published on npm)
 
 # 1) a write without WHERE — refused before it reaches the database
@@ -124,7 +124,7 @@ See [examples/](examples/) for more connection templates (MySQL, DM8, Oracle, cu
 |---|---|
 | From source | `git clone … && npm install` (above) |
 | Docker | `docker build -t jdbc-mcp-guard .` then `docker run -i --rm -v ~/.jdbc-mcp-guard:/data jdbc-mcp-guard` — see [docs/docker.md](docs/docker.md) |
-| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz` (available without an npm login) |
+| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.7.0/jdbc-mcp-guard-0.7.0.tgz` (available without an npm login) |
 | npm | `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` — only after the package is published to npm; the release workflow skips npm when `NPM_TOKEN` is not configured, so use the tarball above meanwhile |
 | DSH plugin | Plugins → Add plugin → paste the Release tarball URL (or, once listed, install `jdbc-mcp-guard` from the DSH market) |
 | Verify the package | `npm run test:pack` (packs, installs into a temp dir and checks the MCP handshake) |
@@ -219,7 +219,7 @@ If [dsh-credential-bridge](https://github.com/lyb-java/dsh-credential-bridge) is
 }
 ```
 
-An object form supports a non-default state directory and explicit broker location: `"passwordRef": { "provider": "kp-broker", "entry": "Databases/Production/app-reader", "stateDir": "D:/path/to/kp-broker", "config": "optional/path/to/config.json", "port": 18765 }`. `KP_STATE_DIR`, `KP_BROKER_CONFIG`, `KP_HOST` and `KP_PORT` are honored as fallbacks. JMG fetches the password just-in-time over the broker's loopback `POST /secret` endpoint (bearer token + unlocked vault), passes it to the Java bridge on stdin, and never returns it through a tool, writes it to `audit.jsonl`, or puts it on a command line. `db_connections` shows the source label without fetching the secret. Each database operation re-checks the broker, so a locked vault blocks new queries; rotating the vault entry opens a fresh JDBC connection because the pool key includes a password fingerprint. Set `security.allow_secret_release: false` in the credential bridge config to disable the endpoint. Without `passwordRef`, behavior is unchanged.
+An object form supports a non-default state directory and explicit broker location: `"passwordRef": { "provider": "kp-broker", "entry": "Databases/Production/app-reader", "stateDir": "D:/path/to/kp-broker", "config": "optional/path/to/config.json", "port": 18765 }`. `KP_STATE_DIR`, `KP_BROKER_CONFIG`, `KP_HOST` and `KP_PORT` are honored as fallbacks. JMG fetches the password just-in-time over the broker's loopback `POST /secret` endpoint (bearer token + unlocked vault), passes it to the Java bridge on stdin, and never returns it through a tool, writes it to `audit.jsonl`, or puts it on a command line. `db_connections` shows the source label without fetching the secret. Each database operation re-checks the broker, so a locked vault blocks new queries; rotating the vault entry opens a fresh JDBC connection because the pool key includes a password fingerprint. **Requires dsh-credential-bridge 0.5.0 or newer; 0.6.0+ is recommended** because it adds a per-entry allowlist (`security.secret_release_entries`, default empty = deny all) and audit fail-closed — add the database entry to that list before using `passwordRef`. Set `security.allow_secret_release: false` in the bridge config to disable the endpoint entirely. An older bridge produces a clear "version too old, upgrade" error. See the step-by-step [credential-bridge quick start](docs/credential-bridge-quickstart.md). Without `passwordRef`, behavior is unchanged.
 
 ### Environment variables
 
@@ -230,6 +230,7 @@ An object form supports a non-default state directory and explicit broker locati
 | `JMG_AUDIT_MAX_BYTES` | `5242880` | Audit rotation threshold |
 | `JMG_MAX_DAEMONS` | `4` | Max pooled JVMs |
 | `JMG_SCHEMA_TTL_MS` | `600000` | Schema cache TTL |
+| `JMG_MAX_OUTPUT_BYTES` | `67108864` (64 MiB) | Cap for Java bridge stdout; output above the cap is rejected (never silently truncated) |
 
 ### Drivers
 

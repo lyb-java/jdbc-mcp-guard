@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 — 2026-12-22
+
+- **Credential-bridge hardening compatibility**: requires dsh-credential-bridge 0.5.0+ (0.6.0+ recommended for per-entry allowlists). A 404 from an older broker (`未知路径 /secret`) now reports `凭证桥版本过旧...升级` instead of the misleading "entry missing". 403 allowlist denials from 0.6.0 surface the broker's explanation.
+- **No silent truncation on the passwordRef one-shot path**: exceeding the Java stdout cap now kills the child and returns an explicit error instead of dropping chunks; cap configurable via `JMG_MAX_OUTPUT_BYTES` (default 64 MiB for queries, 16 MiB for writes).
+- **Tests**: `test/credential-ref.test.js` grows to 31 assertions — pool-key rotation fingerprint, password rotation re-fetch, old-broker 404 hint, output-cap rejection, plus existing daemon/one-shot/lock/redaction coverage.
+- **Real-database CI matrix**: new `test/real-db.test.js` (`npm run test:realdb`, opt-in via `JMG_TEST_<DIALECT>_*` env) runs read-only guard, DDL/DML, dry-run/commit, WHERE enforcement, maxAffected rollback, schema/index/column/explain and cleanup against MySQL 8.4, PostgreSQL 16 and SQL Server 2022 service containers in CI.
+- **Docs / process**: added `SECURITY.md` (private vulnerability reporting, design summary, hardening checklist), [docs/credential-bridge-quickstart.md](docs/credential-bridge-quickstart.md) (bilingual joint setup + troubleshooting), README links and environment-variable docs.
+
 ## 0.6.0 — 2026-12-21
 
 - **Optional dsh-credential-bridge integration**: connection files can use `passwordRef` (entry string or `{ provider, entry, stateDir? }`) instead of a plaintext `password`. JMG resolves it just-in-time over the broker's loopback `POST /secret` endpoint (bearer token + unlocked vault), forwards it to the Java bridge on stdin (`--password-stdin`), and never returns it through MCP tool output, writes it to `audit.jsonl`, or puts it in argv. `db_connections` shows only the source label; the resident-JVM pool key includes a password fingerprint so rotation reconnects; a locked broker blocks new operations. Plaintext connections are unchanged.

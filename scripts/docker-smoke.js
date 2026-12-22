@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Docker 冒烟：docker run -i 启动镜像 → initialize → tools/list 必须 6 个工具。
- * 用法：node scripts/docker-smoke.js [image]   （默认 jdbc-mcp-guard:0.2.0）
+ * Docker 冒烟：docker run -i 启动镜像 → initialize → tools/list 必须 8 个工具。
+ * 用法：node scripts/docker-smoke.js [image]   （默认 jdbc-mcp-guard:0.7.0）
  */
 const { spawn, execFileSync } = require("child_process");
 
-const image = process.argv[2] || "jdbc-mcp-guard:0.2.0";
+const image = process.argv[2] || "jdbc-mcp-guard:0.7.0";
 const DOCKER = process.env.DOCKER_BIN || "docker";
 
 const child = spawn(DOCKER, ["run", "-i", "--rm", image], { stdio: ["pipe", "pipe", "pipe"] });
@@ -44,7 +44,7 @@ child.on("error", (e) => { console.error("无法启动 docker：" + e.message); 
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n");
     const tools = await call("tools/list", {});
     const names = (tools.result && tools.result.tools || []).map((t) => t.name);
-    const want = ["db_query", "db_execute", "db_connections", "db_dialects", "db_schema", "db_search_columns"];
+    const want = ["db_query", "db_execute", "db_connections", "db_dialects", "db_schema", "db_indexes", "db_explain", "db_search_columns"];
     const missing = want.filter((n) => !names.includes(n));
     if (missing.length) throw new Error("缺少工具: " + missing.join(","));
     console.log("Docker 冒烟通过：" + image + " → " + names.length + " 个工具（" + names.join(", ") + "）");

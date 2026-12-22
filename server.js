@@ -605,7 +605,12 @@ function driverStderrNote(stderr) {
  * execFile as before. passwordRef connections pass the resolved password on
  * stdin (never argv, never a temp file) via --password-stdin.
  */
-function runJavaProcess(java, args, { password, timeout = 150000, maxBuffer = 64 << 20 } = {}) {
+function outputLimit(fallback) {
+  const raw = Number(process.env.JMG_MAX_OUTPUT_BYTES);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), fallback) : fallback;
+}
+
+function runJavaProcess(java, args, { password, timeout = 150000, maxBuffer = outputLimit(64 << 20) } = {}) {
   return new Promise((resolve) => {
     if (password === undefined) {
       execFile(java, args, { encoding: "utf8", windowsHide: true, timeout, maxBuffer }, (error, stdout, stderr) => {
@@ -618,6 +623,7 @@ function runJavaProcess(java, args, { password, timeout = 150000, maxBuffer = 64
     let stderr = "";
     let settled = false;
     let timer = null;
+    let outBytes = 0;
     const finish = (result) => {
       if (settled) return;
       settled = true;
@@ -629,8 +635,19 @@ function runJavaProcess(java, args, { password, timeout = 150000, maxBuffer = 64
       finish({ error: new Error("java 进程超时"), stdout, stderr });
     }, timeout);
     child.stdout.on("data", (d) => {
-      const s = d.toString("utf8");
-      if (Buffer.byteLength(stdout, "utf8") < maxBuffer) stdout += s;
+      outBytes += d.length;
+      if (outBytes > maxBuffer) {
+        // Never silently return a truncated result: the legacy execFile path
+        // fails when maxBuffer is exceeded, so the passwordRef path must too.
+        try { child.kill(); } catch { /* already gone */ }
+        finish({
+          error: new Error(`Java 输出超过 ${maxBuffer} 字节上限，已终止子进程并拒绝返回不完整结果`),
+          stdout: "",
+          stderr,
+        });
+        return;
+      }
+      stdout += d.toString("utf8");
     });
     child.stderr.on("data", (d) => {
       stderr = (stderr + d.toString("utf8")).slice(-8192);
@@ -667,7 +684,7 @@ function runOneShot(conn, driver, { sql, batch, rows, timeout, format, resolvedP
   if (Number.isFinite(timeout) && timeout > 0) args.push("--timeout", String(Math.floor(timeout)));
   if (resolvedPassword !== undefined) args.push("--password-stdin");
 
-  return runJavaProcess(java, args, { password: resolvedPassword, timeout: 150000, maxBuffer: 64 << 20 }).then(({ error, stdout, stderr }) => {
+  return runJavaProcess(java, args, { password: resolvedPassword, timeout: 150000, maxBuffer: outputLimit(64 << 20) }).then(({ error, stdout, stderr }) => {
     fs.unlink(tmp, () => {});
     if (error) {
       return { error: driverStderrNote(stderr) || (error.message || "").trim() };
@@ -839,7 +856,7 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
   if (resolvedPassword !== undefined) args.push("--password-stdin");
 
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "java.exe" : "java") : "java";
-  return runJavaProcess(java, args, { password: resolvedPassword, timeout: 150000, maxBuffer: 16 << 20 }).then(({ error, stdout, stderr }) => {
+  return runJavaProcess(java, args, { password: resolvedPassword, timeout: 150000, maxBuffer: outputLimit(16 << 20) }).then(({ error, stdout, stderr }) => {
       fs.unlink(tmp, () => {});
       const raw = `${stdout || ""}\n${stderr || ""}`.trim();
       const m = /AFFECTED=(\d+)\s+COMMITTED=(true|false)/.exec(raw);

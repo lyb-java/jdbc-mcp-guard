@@ -332,13 +332,7 @@ class JavaRunner {
   async _send(conn, payload) {
     const daemon = await this._daemon(conn.classpath);
     await daemon.ensure();   // 进程被本机杀过/空闲回收过时自动拉起
-    // Include a password fingerprint in the JDBC pool key so credential
-    // rotation (credential-bridge entry updated) opens a fresh connection
-    // instead of silently reusing the old one. The raw password stays out of
-    // the key; the daemon still receives it over stdin.
-    const pw = payload.password ? String(payload.password) : "";
-    const pwTag = pw ? "|" + crypto.createHash("sha256").update(pw).digest("hex").slice(0, 16) : "";
-    payload.key = conn.url + "|" + (conn.user || "") + pwTag;
+    payload.key = connectionPoolKey({ ...conn, password: payload.password });
     return daemon.request(payload);
   }
 
@@ -406,5 +400,15 @@ function driverHint(error, conn) {
   );
 }
 
+// Include a password fingerprint in the JDBC pool key so credential rotation
+// (credential-bridge entry updated) opens a fresh connection instead of
+// silently reusing the old one. The raw password stays out of the key; the
+// daemon still receives it over stdin. Exported for regression tests.
+function connectionPoolKey(conn) {
+  const pw = conn && conn.password ? String(conn.password) : "";
+  const pwTag = pw ? "|" + crypto.createHash("sha256").update(pw).digest("hex").slice(0, 16) : "";
+  return (conn.url || "") + "|" + ((conn && conn.user) || "") + pwTag;
+}
+
 // 模块级单例：MCP server 与整个 Node 进程共享一个池
-module.exports = { JavaRunner, runner: new JavaRunner(), MAX_DAEMONS };
+module.exports = { JavaRunner, runner: new JavaRunner(), MAX_DAEMONS, connectionPoolKey };

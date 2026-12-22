@@ -15,7 +15,7 @@
 
 ```bash
 # 未发布到 npm 前，先用 GitHub Release 的预构建包（或从源码 npm link）
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.7.0/jdbc-mcp-guard-0.7.0.tgz
 # 发布到 npm 后可直接：npm i -g jdbc-mcp-guard  或  npx jdbc-mcp-guard
 
 # 1) 不带 WHERE 的写：在碰到数据库之前就被拒绝
@@ -52,7 +52,7 @@ CLI、MCP 工具和 `--confirm` 走同一份守卫（`write-guard.js`）与同�
 安装方式：从源码 `git clone` 后 `npm install`；或直接安装 GitHub Release 的预构建包：
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.6.0/jdbc-mcp-guard-0.6.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.7.0/jdbc-mcp-guard-0.7.0.tgz
 ```
 
 `npm i -g jdbc-mcp-guard` 需要 npm 上已有发布版；本仓库 release 工作流在未配置 `NPM_TOKEN` 时会跳过 npm 发布，所以在此之前请用上面的 Release tarball 或源码安装。
@@ -90,7 +90,7 @@ mkdir -p ~/.jdbc-mcp-guard/connections
 }
 ```
 
-也可写成对象：`"passwordRef": { "provider": "kp-broker", "entry": "Databases/Production/app-reader", "stateDir": "D:/path/to/kp-broker", "config": "可选：显式 broker config.json 路径", "port": 18765 }`；环境变量 `KP_STATE_DIR`、`KP_BROKER_CONFIG`、`KP_HOST`、`KP_PORT` 作为回退。JMG 每次执行前通过 broker 的本机 `POST /secret`（bearer token + 已解锁）取密码，经 stdin 交给 Java 桥；不会把密码放进工具输出、`audit.jsonl` 或命令行。`db_connections` 只显示“密码来源=凭证桥:条目”，列表阶段不取密码。凭证库锁定后新的查询/写入会被拒绝；条目密码轮换后连接池会因密码指纹变化重新建连。凭证桥侧可用 `security.allow_secret_release: false` 关闭该端点。**不配置 `passwordRef` 时行为与旧版完全一致。**
+也可写成对象：`"passwordRef": { "provider": "kp-broker", "entry": "Databases/Production/app-reader", "stateDir": "D:/path/to/kp-broker", "config": "可选：显式 broker config.json 路径", "port": 18765 }`；环境变量 `KP_STATE_DIR`、`KP_BROKER_CONFIG`、`KP_HOST`、`KP_PORT` 作为回退。JMG 每次执行前通过 broker 的本机 `POST /secret`（bearer token + 已解锁）取密码，经 stdin 交给 Java 桥；不会把密码放进工具输出、`audit.jsonl` 或命令行。`db_connections` 只显示“密码来源=凭证桥:条目”，列表阶段不取密码。凭证库锁定后新的查询/写入会被拒绝；条目密码轮换后连接池会因密码指纹变化重新建连。**要求 dsh-credential-bridge ≥ 0.5.0，推荐 0.6.0+**（0.6.0 起新增按条目白名单 `security.secret_release_entries`，默认空 = 全拒，并启用审计 fail-closed；使用前请把数据库条目加入白名单）。旧版凭证桥会得到明确的“版本过旧，请升级”提示。凭证桥侧可用 `security.allow_secret_release: false` 完全关闭该端点。完整步骤见 [凭证桥联动 Quickstart](docs/credential-bridge-quickstart.md)。**不配置 `passwordRef` 时行为与旧版完全一致。**
 
 ### DSH 插件
 
@@ -143,6 +143,7 @@ MCP 客户端配置：
 | `JMG_AUDIT_MAX_BYTES` | 5 MB | 审计轮转阈值 |
 | `JMG_MAX_DAEMONS` | 4 | 常驻 JVM 上限 |
 | `JMG_SCHEMA_TTL_MS` | 10 分钟 | schema 缓存 TTL |
+| `JMG_MAX_OUTPUT_BYTES` | 67108864（64 MiB） | Java 桥 stdout 输出上限；超过即报错终止，绝不静默截断 |
 
 ## 开发
 

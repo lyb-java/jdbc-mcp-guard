@@ -210,7 +210,11 @@ function resolvePassword(ref, context = {}) {
           if (status === 423) {
             finish(fail, "凭证桥已锁定：请先在 DSH 侧栏「凭证桥」面板解锁（或运行 kp unlock）");
           } else if (status === 404) {
-            finish(fail, `凭证桥条目不存在或无密码字段：${ref.entry}。请检查连接配置的 passwordRef.entry（可用 cred_list / kp list 查看条目名）。`);
+            if (/未知路径/.test(safeError)) {
+              finish(fail, "凭证桥版本过旧，不支持 /secret 密码释放；请升级 dsh-credential-bridge 到 0.5.0 或更高版本");
+            } else {
+              finish(fail, `凭证桥条目不存在或无密码字段：${ref.entry}。请检查连接配置的 passwordRef.entry（可用 cred_list / kp list 查看条目名）。`);
+            }
           } else if (status === 401) {
             finish(fail, "凭证桥鉴权失败（token 不匹配）；请确认状态目录与运行中的 broker 一致");
           } else if (status === 403) {
