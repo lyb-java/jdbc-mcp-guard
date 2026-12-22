@@ -16,7 +16,7 @@ Works with any JDBC driver: **Dameng (DM8), MySQL / MariaDB / TiDB / OceanBase /
 ## 30 seconds
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.9.0/jdbc-mcp-guard-0.9.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz
 # (or `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` once the package is published on npm)
 
 # 1) a write without WHERE — refused before it reaches the database
@@ -34,7 +34,7 @@ $ jdbc-mcp-guard exec --conn demo --sql "UPDATE tasks SET done=1 WHERE id>0" --r
 已提交。审计已写入 $JMG_HOME/audit.jsonl。
 ```
 
-The CLI, the MCP tools and `--confirm` all run the same guard (`write-guard.js`) and the same audit log — there is no second code path to trust. Rows and limits above are from a SQLite demo; error strings are Chinese for now (English i18n is on the roadmap).
+The CLI, the MCP tools and `--confirm` all run the same guard (`write-guard.js`) and the same audit log — there is no second code path to trust. Rows and limits above are from a SQLite demo. Runtime messages are Chinese by default; set `JMG_LANG=en` for full English messages (tool descriptions, errors, CLI and Java bridge output).
 
 ---
 
@@ -124,7 +124,7 @@ See [examples/](examples/) for more connection templates (MySQL, DM8, Oracle, cu
 |---|---|
 | From source | `git clone … && npm install` (above) |
 | Docker | `docker build -t jdbc-mcp-guard .` then `docker run -i --rm -v ~/.jdbc-mcp-guard:/data jdbc-mcp-guard` — see [docs/docker.md](docs/docker.md) |
-| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.9.0/jdbc-mcp-guard-0.9.0.tgz` (available without an npm login) |
+| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz` (available without an npm login) |
 | npm | `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` — only after the package is published to npm; the release workflow skips npm when `NPM_TOKEN` is not configured, so use the tarball above meanwhile |
 | DSH plugin | Plugins → Add plugin → paste the Release tarball URL (or, once listed, install `jdbc-mcp-guard` from the DSH market) |
 | Verify the package | `npm run test:pack` (packs, installs into a temp dir and checks the MCP handshake) |
@@ -165,6 +165,23 @@ npx jdbc-mcp-guard exec --conn app --sql "UPDATE t SET x=1 WHERE id=2" --reason 
 Writes still require `--reason` (>=6 chars), still obey the tiered permissions, and are still audited.
 The CLI defaults to a one-shot JVM so it exits cleanly; set `JMG_NO_DAEMON=0` to keep the pooled daemon.
 
+## HTTP / SSE transport
+
+For remote or team access the same server can speak HTTP instead of stdio:
+
+~~~bash
+# token: either set JMG_HTTP_TOKEN yourself (≥16 chars) or let the server generate $JMG_HOME/http-token (32-byte hex, chmod 600)
+JMG_HOME=~/.jdbc-mcp-guard JMG_HTTP_TOKEN="$(openssl rand -hex 32)" \
+  node server.js --transport http --host 127.0.0.1 --port 8787
+# the CLI wrapper accepts the same flags: jdbc-mcp-guard --http --port 8787
+~~~
+
+- **Streamable HTTP** (recommended): `POST http://127.0.0.1:8787/mcp` — stateless, JSON responses (`enableJsonResponse`); each POST gets a fresh MCP server instance while the JVM pool is shared.
+- **Legacy SSE**: `GET /sse` opens the event stream and advertises `POST /messages?sessionId=…`; both endpoints require auth.
+- **Bearer auth**: every `/mcp`, `/sse`, `/messages` request must send `Authorization: Bearer <token>`. Without `JMG_HTTP_TOKEN` the server generates/reuses `$JMG_HOME/http-token` (`JMG_HTTP_TOKEN_FILE` overrides the path); the token value is never logged.
+- **Network safety**: binds `127.0.0.1` by default. A non-loopback `--host` is refused unless `JMG_HTTP_ALLOW_REMOTE=1`; terminate TLS and authenticate at a reverse proxy for remote use. `Host` and `Origin` are checked against loopback defaults or `JMG_HTTP_ALLOWED_HOSTS` / `JMG_HTTP_ALLOWED_ORIGINS` (comma-separated). `GET /healthz` is an unauthenticated liveness probe.
+- **Clients**: configure the HTTP MCP URL with the `Authorization` header on both GET (SSE) and POST requests. `JMG_LANG=en` switches every runtime message to English.
+
 ## Permission model
 
 Everything is **off by default**. Permissions live in the connection file:
@@ -183,6 +200,8 @@ Guard rules (see [docs/security-model.md](docs/security-model.md)):
 4. DDL is never executed during dry-run; DML dry-runs are rolled back.
 5. Writes touching more rows than `maxAffected` are rolled back.
 6. Read-only `db_query` also rejects side-effecting / high-risk function calls (`nextval`, `setval`, `pg_sleep`, `pg_advisory_lock`, `SLEEP`, `BENCHMARK`, `GET_LOCK`, `load_extension`, `writefile`, ClickHouse `url()/file()` table functions, Oracle `UTL_*`/`DBMS_*`, H2 `CSVREAD`/`FILE_READ`, SQL Server `OPENROWSET`, …) and row-locking clauses (`FOR UPDATE`, `FOR SHARE`, `FOR NO KEY UPDATE`, `FOR KEY SHARE`, `LOCK IN SHARE MODE`, SQL Server `WITH (UPDLOCK/HOLDLOCK/TABLOCKX)`). Literals and comments containing those words are masked first and stay allowed; quoted function names (`"nextval"(...)`, `` `SLEEP`(...) ``, `[OPENROWSET](...)`) are still caught by the denylist.
+7. MCP cancellation (`notifications/cancelled` / AbortSignal) and statement timeouts cancel the actual JDBC `Statement` (`Statement.cancel()` in the resident JVM plus a Java watchdog for drivers ignoring `setQueryTimeout`; one-shot aborts kill the JVM). Cancelled writes roll back and the pooled connection stays usable.
+8. Non-transactional engines (ClickHouse / Trino / Presto / Hive) cannot roll back, so `db_execute` fails closed and refuses writes; `db_query` remains available.
 
 **Defense in depth:** the first line of defense is the database account itself. Use a read-only account for read-only connections and grant DML only where you actually need it.
 
@@ -232,6 +251,12 @@ An object form supports a non-default state directory and explicit broker locati
 | `JMG_MAX_DAEMONS` | `4` | Max pooled JVMs |
 | `JMG_SCHEMA_TTL_MS` | `600000` | Schema cache TTL |
 | `JMG_MAX_OUTPUT_BYTES` | `67108864` (64 MiB) | Cap for Java bridge stdout; output above the cap is rejected (never silently truncated) |
+| `JMG_LANG` | `zh` | Runtime message language: `zh` (default) or `en` (full English catalog) |
+| `JMG_TRANSPORT` | `stdio` | `stdio` or `http` (equivalent to `--transport http` / `--http`) |
+| `JMG_HTTP_HOST` / `JMG_HTTP_PORT` | `127.0.0.1` / `8787` | HTTP transport bind address/port; non-loopback hosts require `JMG_HTTP_ALLOW_REMOTE=1` |
+| `JMG_HTTP_TOKEN` | auto-generated `$JMG_HOME/http-token` | Bearer token for `/mcp`, `/sse`, `/messages` (≥16 chars if set explicitly; 32-byte hex generated when absent) |
+| `JMG_HTTP_TOKEN_FILE` | `$JMG_HOME/http-token` | Token file path used when `JMG_HTTP_TOKEN` is not set |
+| `JMG_HTTP_ALLOWED_HOSTS` / `JMG_HTTP_ALLOWED_ORIGINS` | loopback defaults | Extra comma-separated `Host` / `Origin` values allowed (DNS-rebinding guard) |
 
 ### Drivers
 
@@ -247,7 +272,7 @@ Drivers are resolved in this order:
 
 ```bash
 npm install
-npm test        # 25 read-only guard + 95 write-guard + 31 credential-reference assertions, SQLite (no external database needed)
+npm test        # 25 read-only guard + 95 write-guard + 31 credential-reference + 18 HTTP/SSE + 10 timeout/cancel + 19 i18n assertions, SQLite (no external database needed)
 ```
 
 The regression suite spins up the MCP server over stdio, exercises every guard tier and cleans up after itself. It uses the prebuilt bridge jar (no JDK needed) and downloads the SQLite/H2 drivers once (`$JMG_HOME/drivers`). Rebuild the bridge with `npm run build:java` (JDK 17+) after changing the Java sources.
@@ -259,10 +284,10 @@ Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/rele
 ## Limitations / roadmap
 
 - The write guard is a **lexer-level** checker (comments/literals masked, statement classification) — not a full SQL parser. Do not treat it as a substitute for database-side permissions.
-- Error messages are currently Chinese; English localization is planned.
+- Runtime messages are bilingual (`zh` default, `JMG_LANG=en` full English); a missing future catalog entry falls back to the source text rather than hiding the error.
 - Schema tools cover ten dialect families (DM, MySQL, PostgreSQL, SQL Server, Oracle, SQLite, DB2, ClickHouse, Trino/Presto, H2); any other JDBC database can still be queried with `db_query` (`information_schema` etc.).
-- `db_indexes` covers SQLite / MySQL / PG / DM / Oracle / SQL Server / DB2 / ClickHouse; Trino and H2 expose no index metadata. `db_explain` is unavailable on DM (the JDBC driver returns no result set), and needs a manual two-step for Oracle / SQL Server / DB2. CI exercises SQLite only — the other dialects follow the same catalog conventions but are not covered by automated tests.
-- stdio transport only; HTTP/SSE transport and multi-tenant auth are on the roadmap.
+- `db_indexes` covers SQLite / MySQL / PG / DM / Oracle / SQL Server / DB2 / ClickHouse; Trino and H2 expose no index metadata. `db_explain` is unavailable on DM (the JDBC driver returns no result set), and needs a manual two-step for Oracle / SQL Server / DB2. CI runs real-database jobs for MySQL, PostgreSQL, SQL Server, Oracle Free, DB2, Dameng DM8 (transactional CRUD/rollback/schema/index) and ClickHouse + Trino (read-only suites); DM/Oracle/DB2/ClickHouse/Trino still lack the local interactive coverage of SQLite/H2.
+- The HTTP transport is stateless with one shared Bearer token and no built-in TLS: put it behind a TLS reverse proxy for remote use; per-client tokens/OIDC and session persistence are future work.
 - `--force`-style escape hatches are intentionally absent: if a write is rejected, fix the SQL or the account permissions.
 
 ## License

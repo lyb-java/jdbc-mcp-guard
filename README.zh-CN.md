@@ -15,7 +15,7 @@
 
 ```bash
 # 未发布到 npm 前，先用 GitHub Release 的预构建包（或从源码 npm link）
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.9.0/jdbc-mcp-guard-0.9.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz
 # 发布到 npm 后可直接：npm i -g jdbc-mcp-guard  或  npx jdbc-mcp-guard
 
 # 1) 不带 WHERE 的写：在碰到数据库之前就被拒绝
@@ -52,7 +52,7 @@ CLI、MCP 工具和 `--confirm` 走同一份守卫（`write-guard.js`）与同�
 安装方式：从源码 `git clone` 后 `npm install`；或直接安装 GitHub Release 的预构建包：
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.9.0/jdbc-mcp-guard-0.9.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz
 ```
 
 `npm i -g jdbc-mcp-guard` 需要 npm 上已有发布版；本仓库 release 工作流在未配置 `NPM_TOKEN` 时会跳过 npm 发布，所以在此之前请用上面的 Release tarball 或源码安装。
@@ -125,12 +125,31 @@ MCP 客户端配置：
 | `db_explain` | 只读 SQL 的执行计划（SQLite 用 `EXPLAIN QUERY PLAN`，MySQL/PG/ClickHouse/Trino/H2/Hive 用 `EXPLAIN`；达梦/Oracle/SQL Server/DB2 见限制）；不会执行原语句 |
 | `db_search_columns` | 按列名找表（同上六族） |
 
+## HTTP / SSE 传输
+
+远程/团队使用可以不接 stdio，改用内置 HTTP 传输：
+
+```bash
+# token：显式设置 JMG_HTTP_TOKEN（≥16 字符），或让服务自动生成 $JMG_HOME/http-token（32 字节 hex，chmod 600）
+JMG_HOME=~/.jdbc-mcp-guard JMG_HTTP_TOKEN="$(openssl rand -hex 32)" \
+  node server.js --transport http --host 127.0.0.1 --port 8787
+# CLI 等价：jdbc-mcp-guard --http --port 8787
+```
+
+- **Streamable HTTP**（推荐）：`POST http://127.0.0.1:8787/mcp`，无状态、JSON 响应；每个 POST 新建 MCP Server 实例，JVM 连接池共享。
+- **旧版 SSE**：`GET /sse` 建立事件流，并指向 `POST /messages?sessionId=…`。
+- **Bearer 鉴权**：`/mcp`、`/sse`、`/messages` 一律要求 `Authorization: Bearer <token>`。不设 `JMG_HTTP_TOKEN` 时服务自动生成/复用 `$JMG_HOME/http-token`（可用 `JMG_HTTP_TOKEN_FILE` 指定路径），token 值绝不写日志。
+- **网络边界**：默认只绑定 `127.0.0.1`；非回环 `--host` 必须显式设置 `JMG_HTTP_ALLOW_REMOTE=1`，远程部署请在前面加 TLS 反向代理。`Host`/`Origin` 默认只允许回环，可用 `JMG_HTTP_ALLOWED_HOSTS` / `JMG_HTTP_ALLOWED_ORIGINS`（逗号分隔）追加；`GET /healthz` 是免鉴权的存活探针。
+- **客户端**：配置 HTTP MCP 地址时，GET（SSE）与 POST 都要带 `Authorization` 头。`JMG_LANG=en` 可把全部运行时消息切换为英文。
+
 ## 安全模型
 
 1. 第一条防线是**数据库账号权限**：只读连接就用只读账号；
 2. 第二条是掩码后的 SQL 门禁（WHERE/多语句/禁词/文件 IO；只读查询另拦副作用函数如 `nextval`/`pg_sleep`/`load_extension`/ClickHouse `url()` 与加锁子句 `FOR UPDATE`/`WITH (UPDLOCK)` 等，字面量（含 Oracle `q'[...]'` 替代引号）与注释里出现这些词不误杀；`#` 只按 MySQL 族行注释处理，PG 的 `#` 是 XOR 运算符；反引号/方括号/双引号引用标识符按标识符掩码，引用形式的副作用函数名仍被拦）；
 3. 第三条是执行级保险（预演回滚、maxAffected、confirm）；
-4. 第四条是审计（含被拒写）。
+4. 第四条是审计（含被拒写）；
+5. MCP 取消（`notifications/cancelled` / AbortSignal）与语句超时会真正取消 JDBC `Statement`（常驻 JVM 调用 `Statement.cancel()`，Java 侧另有看门狗兜底忽略 `setQueryTimeout` 的驱动；一次性 JVM 中止直接杀进程）；被取消的写会回滚，连接池仍可继续使用；
+6. 非事务引擎（ClickHouse / Trino / Presto / Hive）无法回滚，`db_execute` 对这些方言直接拒绝写入（fail-closed），`db_query` 仍可用。
 
 细节与已知边界见 [docs/security-model.md](docs/security-model.md)。**守卫是词法级检查，不替代数据库权限。**
 
@@ -144,12 +163,18 @@ MCP 客户端配置：
 | `JMG_MAX_DAEMONS` | 4 | 常驻 JVM 上限 |
 | `JMG_SCHEMA_TTL_MS` | 10 分钟 | schema 缓存 TTL |
 | `JMG_MAX_OUTPUT_BYTES` | 67108864（64 MiB） | Java 桥 stdout 输出上限；超过即报错终止，绝不静默截断 |
+| `JMG_LANG` | `zh` | 运行时消息语言：`zh`（默认）或 `en`（完整英文目录） |
+| `JMG_TRANSPORT` | `stdio` | `stdio` 或 `http`（等价 `--transport http` / `--http`） |
+| `JMG_HTTP_HOST` / `JMG_HTTP_PORT` | `127.0.0.1` / `8787` | HTTP 绑定地址/端口；非回环地址需 `JMG_HTTP_ALLOW_REMOTE=1` |
+| `JMG_HTTP_TOKEN` | 自动生成 `$JMG_HOME/http-token` | `/mcp`、`/sse`、`/messages` 的 Bearer token（显式设置需 ≥16 字符；未设置时自动生成 32 字节 hex） |
+| `JMG_HTTP_TOKEN_FILE` | `$JMG_HOME/http-token` | 未设置 `JMG_HTTP_TOKEN` 时使用的 token 文件路径 |
+| `JMG_HTTP_ALLOWED_HOSTS` / `JMG_HTTP_ALLOWED_ORIGINS` | 回环默认值 | 额外允许的 `Host` / `Origin`（逗号分隔，防 DNS rebinding） |
 
 ## 开发
 
 ```bash
 npm install
-npm test    # 25 项只读守卫 + 95 项写守卫 + 31 项凭证引用断言，SQLite，不需要外部数据库
+npm test    # 25 项只读守卫 + 95 项写守卫 + 31 项凭证引用 + 18 项 HTTP/SSE + 10 项取消/超时 + 19 项 i18n 断言，SQLite，不需要外部数据库
 ```
 
 ## 限制
@@ -157,9 +182,10 @@ npm test    # 25 项只读守卫 + 95 项写守卫 + 31 项凭证引用断言，
 - `db_explain`：达梦 JDBC 下 EXPLAIN 不返回结果集，Oracle/SQL Server/DB2 需两步；请用数据库自带工具查看。
 
 - 词法级守卫，不做完整 SQL 解析；不要拿它替代数据库权限；
-- 错误文案目前中文，英文 i18n 在路线图里；
+- 运行时消息支持中英双语（默认 `zh`，`JMG_LANG=en` 全量英文；目录缺条目时回退原文，不会吞错）；
 - schema 工具覆盖十族方言，其他方言用 `db_query` 查元数据；
-- 仅 stdio 传输；HTTP/SSE 与多租户鉴权在路线图里。
+- CI 真库矩阵：MySQL / PostgreSQL / SQL Server / Oracle Free / DB2 / 达梦 DM8（事务 CRUD、回滚、schema/index/explain 限制），以及 ClickHouse / Trino（只读套件、非事务写拒绝）；DM/Oracle/DB2/ClickHouse/Trino 仍缺少本机 SQLite/H2 级别的交互覆盖；
+- HTTP 传输为无状态 + 单一共享 Bearer token，不含内置 TLS；远程使用请放在 TLS 反向代理后；按客户端独立 token/OIDC 与会话持久化留给后续。
 
 ## 许可
 

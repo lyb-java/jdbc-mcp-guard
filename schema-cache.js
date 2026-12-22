@@ -13,6 +13,7 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const { M } = require("./i18n.js");
 
 const JMG_HOME = process.env.JMG_HOME || path.join(os.homedir(), ".jdbc-mcp-guard");
 const CACHE_DIR = path.join(JMG_HOME, "cache", "schema");

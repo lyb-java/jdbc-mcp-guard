@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "JDBC 数据库守卫",
-    "description": "连接内置的 jdbc-mcp-guard MCP 服务器：为任意 JDBC 数据库（达梦、MySQL、PostgreSQL、SQL Server、Oracle、SQLite、DB2、ClickHouse 等）提供只读查询、四级受控写入与审计。连接配置在 ~/.jdbc-mcp-guard/connections（或 JMG_HOME）；连接可用 passwordRef 从 dsh-credential-bridge 条目读取数据库密码（需凭证桥 0.6.0+，并把条目名加入凭证桥 security.secret_release_entries 白名单；默认空 = 全拒），因此密码不出现在 JSON 中。需要 Node.js 20+ 与 Java 17+（JRE 即可）。安装后工具以 mcp__jdbc__db_connections、mcp__jdbc__db_query、mcp__jdbc__db_execute 等出现；若已手动启用旧的 db-query MCP，请先停用以避免重复工具。本插件只负责挂载 MCP 客户端，核心仍是通用 MCP server。"
+    "description": "连接内置的 jdbc-mcp-guard MCP 服务器：为任意 JDBC 数据库（达梦、MySQL、PostgreSQL、SQL Server、Oracle、SQLite、DB2、ClickHouse 等）提供只读查询、四级受控写入、审计与语句级超时取消；运行时消息默认中文，`JMG_LANG=en` 可全量切换英文，服务也可用带 Bearer 鉴权的 HTTP/SSE 传输。连接配置在 ~/.jdbc-mcp-guard/connections（或 JMG_HOME）；连接可用 passwordRef 从 dsh-credential-bridge 条目读取数据库密码（需凭证桥 0.6.0+，并把条目名加入凭证桥 security.secret_release_entries 白名单；默认空 = 全拒），因此密码不出现在 JSON 中。需要 Node.js 20+ 与 Java 17+（JRE 即可）。安装后工具以 mcp__jdbc__db_connections、mcp__jdbc__db_query、mcp__jdbc__db_execute 等出现；若已手动启用旧的 db-query MCP，请先停用以避免重复工具。本插件只负责挂载 MCP 客户端，核心仍是通用 MCP server。"
   }
 }

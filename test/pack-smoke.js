@@ -68,7 +68,7 @@ function waitForTools(server, home) {
     const installed = path.join(tmp, "app", "node_modules", "jdbc-mcp-guard");
     const server = path.join(installed, "server.js");
     if (!fs.existsSync(server)) throw new Error("安装后找不到 server.js");
-    for (const rel of ["credential-bridge.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "icon.svg", "db/jdbc-mcp-guard-bridge.jar"]) {
+    for (const rel of ["credential-bridge.js", "i18n.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "locale/messages.en.json", "icon.svg", "db/jdbc-mcp-guard-bridge.jar"]) {
       if (!fs.existsSync(path.join(installed, rel))) throw new Error("安装包缺少插件/运行文件：" + rel);
     }
     const manifest = JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8"));

@@ -17,6 +17,7 @@ const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
+const { M } = require("./i18n.js");
 
 const PROVIDER = "kp-broker";
 const CONSUMER = "jdbc-mcp-guard";
@@ -47,7 +48,7 @@ function parsePasswordRef(db) {
     if (raw.port !== undefined && raw.port !== null && raw.port !== "") {
       port = Number(raw.port);
       if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-        return { ok: false, error: "passwordRef.port 必须是 1-65535 的整数" };
+        return { ok: false, error: M("passwordRef.port 必须是 1-65535 的整数") };
       }
     }
     ref = {
@@ -59,14 +60,14 @@ function parsePasswordRef(db) {
       port,
     };
   } else {
-    return { ok: false, error: "passwordRef 必须是字符串条目名或 { provider, entry } 对象" };
+    return { ok: false, error: M("passwordRef 必须是字符串条目名或 { provider, entry } 对象") };
   }
   if (ref.provider !== PROVIDER) {
-    return { ok: false, error: `不支持的 passwordRef.provider: ${ref.provider || "(空)"}（目前只支持 ${PROVIDER}）` };
+    return { ok: false, error: M("不支持的 passwordRef.provider: {0}（目前只支持 {1}）", [ref.provider || M("(空)"), PROVIDER]) };
   }
-  if (!ref.entry) return { ok: false, error: "passwordRef.entry 不能为空" };
-  if (ref.entry.startsWith("-")) return { ok: false, error: "passwordRef.entry 不能以 - 开头" };
-  if (ref.entry.length > 300) return { ok: false, error: "passwordRef.entry 过长" };
+  if (!ref.entry) return { ok: false, error: M("passwordRef.entry 不能为空") };
+  if (ref.entry.startsWith("-")) return { ok: false, error: M("passwordRef.entry 不能以 - 开头") };
+  if (ref.entry.length > 300) return { ok: false, error: M("passwordRef.entry 过长") };
   return { ok: true, ref };
 }
 
@@ -113,9 +114,9 @@ function brokerAddress(stateDir, ref) {
   if (process.env.KP_HOST) host = process.env.KP_HOST.trim();
   if (process.env.KP_PORT) port = Number(process.env.KP_PORT) || port;
   if (!LOOPBACK.has(host.toLowerCase())) {
-    throw new Error(`凭证桥配置了非回环地址 ${host}，拒绝向它发送 token`);
+    throw new Error(M("凭证桥配置了非回环地址 {0}，拒绝向它发送 token", [host]));
   }
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error("凭证桥端口配置非法");
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error(M("凭证桥端口配置非法"));
   return { host: host.replace(/^\[|\]$/g, ""), port };
 }
 
@@ -142,7 +143,7 @@ function resolvePassword(ref, context = {}) {
       token = "";
     }
     if (!token) {
-      fail(`凭证桥 broker 未运行（找不到 token：${path.join(stateDir, "token")}）。请先在 DSH 侧栏「凭证桥」面板启动并解锁。`);
+      fail(M("凭证桥 broker 未运行（找不到 token：{0}）。请先在 DSH 侧栏「凭证桥」面板启动并解锁。", [path.join(stateDir, "token")]));
       return;
     }
     let address;
@@ -201,36 +202,36 @@ function resolvePassword(ref, context = {}) {
           const safeError = typeof json.error === "string" ? json.error.slice(0, 200) : "";
           if (status === 200) {
             if (typeof json.password !== "string") {
-              finish(fail, "凭证桥返回成功但缺少密码字段");
+              finish(fail, M("凭证桥返回成功但缺少密码字段"));
               return;
             }
             finish(resolve, json.password);
             return;
           }
           if (status === 423) {
-            finish(fail, "凭证桥已锁定：请先在 DSH 侧栏「凭证桥」面板解锁（或运行 kp unlock）");
+            finish(fail, M("凭证桥已锁定：请先在 DSH 侧栏「凭证桥」面板解锁（或运行 kp unlock）"));
           } else if (status === 404) {
             if (/未知路径/.test(safeError)) {
-              finish(fail, "凭证桥版本过旧，不支持 /secret 密码释放；请升级 dsh-credential-bridge 到 0.5.0 或更高版本");
+              finish(fail, M("凭证桥版本过旧，不支持 /secret 密码释放；请升级 dsh-credential-bridge 到 0.5.0 或更高版本"));
             } else {
-              finish(fail, `凭证桥条目不存在或无密码字段：${ref.entry}。请检查连接配置的 passwordRef.entry（可用 cred_list / kp list 查看条目名）。`);
+              finish(fail, M("凭证桥条目不存在或无密码字段：{0}。请检查连接配置的 passwordRef.entry（可用 cred_list / kp list 查看条目名）。", [ref.entry]));
             }
           } else if (status === 401) {
-            finish(fail, "凭证桥鉴权失败（token 不匹配）；请确认状态目录与运行中的 broker 一致");
+            finish(fail, M("凭证桥鉴权失败（token 不匹配）；请确认状态目录与运行中的 broker 一致"));
           } else if (status === 403) {
-            finish(fail, `凭证桥拒绝释放密码：${safeError || "已禁用"}`);
+            finish(fail, M("凭证桥拒绝释放密码：{0}", [safeError || M("已禁用")]));
           } else if (status === 400) {
-            finish(fail, `凭证桥拒绝请求：${safeError || "参数非法"}`);
+            finish(fail, M("凭证桥拒绝请求：{0}", [safeError || M("参数非法")]));
           } else if (status === 0) {
-            finish(fail, "凭证桥请求失败");
+            finish(fail, M("凭证桥请求失败"));
           } else if (status === 500) {
-            finish(fail, "凭证桥内部错误（HTTP 500）；不转发响应体");
+            finish(fail, M("凭证桥内部错误（HTTP 500）；不转发响应体"));
           } else {
-            finish(fail, `凭证桥返回 HTTP ${status}`);
+            finish(fail, M("凭证桥返回 HTTP {0}", [status]));
           }
         });
-        res.on("aborted", () => finish(fail, "凭证桥响应被中止"));
-        res.on("error", () => finish(fail, "凭证桥响应中断"));
+        res.on("aborted", () => finish(fail, M("凭证桥响应被中止")));
+        res.on("error", () => finish(fail, M("凭证桥响应中断")));
       },
     );
     timer = setTimeout(() => {
@@ -239,7 +240,7 @@ function resolvePassword(ref, context = {}) {
       } catch {
         /* ignore */
       }
-      finish(fail, "凭证桥请求超时（15s）");
+      finish(fail, M("凭证桥请求超时（15s）"));
     }, 15000);
     req.on("timeout", () => {
       try {
@@ -247,12 +248,12 @@ function resolvePassword(ref, context = {}) {
       } catch {
         /* ignore */
       }
-      finish(fail, "凭证桥请求超时（15s）");
+      finish(fail, M("凭证桥请求超时（15s）"));
     });
     req.on("error", (e) => {
       const code = e && e.code ? e.code : "";
-      if (code === "ECONNREFUSED") finish(fail, "凭证桥 broker 未运行（连接被拒绝）。请先在 DSH 侧栏「凭证桥」面板启动。");
-      else finish(fail, "凭证桥连接失败：" + String((e && e.message) || e).slice(0, 160));
+      if (code === "ECONNREFUSED") finish(fail, M("凭证桥 broker 未运行（连接被拒绝）。请先在 DSH 侧栏「凭证桥」面板启动。"));
+      else finish(fail, M("凭证桥连接失败：") + String((e && e.message) || e).slice(0, 160));
     });
     req.end(payload);
   });

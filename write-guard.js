@@ -24,6 +24,7 @@
  */
 
 const DML_KEYWORDS = new Set(["insert", "update", "delete", "merge", "replace"]);
+const { M } = require("./i18n.js");
 
 const DDL_ALLOWED = [
   /^create\s+(table|index|unique\s+index)\b/i,
@@ -335,21 +336,21 @@ function assertWriteSafe(sql, perms = {}) {
   const body = stripComments(sql).replace(/;\s*$/, ""); // 原文（只去注释），仅用于返回/展示
   const first = (masked.match(/^[A-Za-z]+/) || [""])[0].toLowerCase();
 
-  if (!first) throw new Error("写守卫拒绝：空语句。");
+  if (!first) throw new Error(M("写守卫拒绝：空语句。"));
   // 多语句：只看掩码（值里的 'a;b' 不再被误判）
-  if (/;\s*\S/.test(masked)) throw new Error("写守卫拒绝：检测到多语句，请拆成单条。");
+  if (/;\s*\S/.test(masked)) throw new Error(M("写守卫拒绝：检测到多语句，请拆成单条。"));
   if (ALWAYS_FORBIDDEN.test(masked)) {
-    throw new Error("写守卫拒绝：权限/存储过程/系统命令类语句永远禁止（grant/revoke/call/exec 等）。");
+    throw new Error(M("写守卫拒绝：权限/存储过程/系统命令类语句永远禁止（grant/revoke/call/exec 等）。"));
   }
   if (FILE_IO.test(masked)) {
-    throw new Error("写守卫拒绝：文件 I/O / 服务端文件读写类语句永远禁止（OUTFILE / LOAD_FILE / COPY / pg_read_file 等）。");
+    throw new Error(M("写守卫拒绝：文件 I/O / 服务端文件读写类语句永远禁止（OUTFILE / LOAD_FILE / COPY / pg_read_file 等）。"));
   }
 
   if (DDL_DESTRUCTIVE.some((re) => re.test(masked))) {
     if (!perms.allowDestructive) {
       throw new Error(
-        "写守卫拒绝：这是破坏性 DDL（DROP TABLE / TRUNCATE / DROP COLUMN），且不可回滚。" +
-          '需要在连接配置里显式加 "allowDestructive": true（生产库不要开）。'
+        M("写守卫拒绝：这是破坏性 DDL（DROP TABLE / TRUNCATE / DROP COLUMN），且不可回滚。") +
+          M("需要在连接配置里显式加 \"allowDestructive\": true（生产库不要开）。")
       );
     }
     return { kind: "destructive", first, body, masked };
@@ -358,7 +359,7 @@ function assertWriteSafe(sql, perms = {}) {
   if (DDL_ALLOWED.some((re) => re.test(masked))) {
     if (!perms.allowDdl) {
       throw new Error(
-        '写守卫拒绝：DDL 未授权。要建表/改表，需在连接 json 里加 "allowDdl": true（建议只对开发/测试库开）。'
+        M("写守卫拒绝：DDL 未授权。要建表/改表，需在连接 json 里加 \"allowDdl\": true（建议只对开发/测试库开）。")
       );
     }
     return { kind: "ddl", first, body, masked };
@@ -366,18 +367,18 @@ function assertWriteSafe(sql, perms = {}) {
 
   if (DML_KEYWORDS.has(first)) {
     if (!perms.allowWrite) {
-      throw new Error(`写守卫拒绝：连接 "${perms.connName || "?"}" 未开启写权限（allowWrite）。`);
+      throw new Error(M("写守卫拒绝：连接 \"{0}\" 未开启写权限（allowWrite）。", [perms.connName || "?"]));
     }
     // 只看掩码：'where' 字面量 / # 注释里的 WHERE 都不再算数
     if (["update", "delete", "merge"].includes(first) && !/\bwhere\b/i.test(masked)) {
-      throw new Error(`写守卫拒绝：${first.toUpperCase()} 必须带 WHERE 条件（禁止全表操作）。`);
+      throw new Error(M("写守卫拒绝：{0} 必须带 WHERE 条件（禁止全表操作）。", [first.toUpperCase()]));
     }
     return { kind: "dml", first, body, masked };
   }
 
   throw new Error(
-    `写守卫拒绝：不支持的语句类型 "${first}"。允许 DML(insert/update/delete/merge/replace)、` +
-      "DDL(create / alter add|modify / comment on / drop index)、破坏性(drop table/truncate/drop column，需 allowDestructive)。"
+    M("写守卫拒绝：不支持的语句类型 \"{0}\"。允许 DML(insert/update/delete/merge/replace)、", [first]) +
+      M("DDL(create / alter add|modify / comment on / drop index)、破坏性(drop table/truncate/drop column，需 allowDestructive)。")
   );
 }
 

@@ -1,6 +1,14 @@
 # Roadmap
 
-## 0.9.0 (current)
+## 0.10.0 (current)
+
+- Runtime i18n: `JMG_LANG=en` (default zh) with `locale/messages.en.json` covering tool descriptions, guard/daemon/CLI/credential-bridge errors, HTTP/SSE errors and Java bridge messages; 253 catalog entries.
+- Transports: stdio (default) + stateless Streamable HTTP (`POST /mcp`) + legacy SSE (`GET /sse`, `POST /messages`) with mandatory Bearer token, loopback-by-default bind, Host/Origin allowlists and DNS-rebinding protection.
+- Statement-level timeout/cancel: MCP cancellation and per-statement timeout watchdog call JDBC `Statement.cancel()` in the resident Java daemon; cancelled writes roll back. One-shot JVM aborts terminate the child.
+- Write safety for non-transactional engines: `db_execute` refuses ClickHouse/Trino/Presto/Hive writes (no rollback possible); `db_query` stays available.
+- Real-database CI matrix adds Oracle Free 23, DB2 11.5, Dameng DM8 transactional flows and ClickHouse 24.8 / Trino 451 read-only suites.
+
+## 0.9.0
 
 - Dialect-aware comment/identifier masking hardening: `#` is only a MySQL-family line comment (PostgreSQL `#` is XOR, so it cannot hide `pg_sleep`/`nextval`); quoted identifiers (MySQL backticks, SQL Server brackets, PostgreSQL double quotes) cannot forge `WHERE` or hide denylisted functions (`"nextval"('s')`, `` `SLEEP`(5) ``, `[OPENROWSET](...)`). 25 read-only guard assertions, 95 write-guard and 31 credential-reference assertions.
 
@@ -36,11 +44,9 @@
 
 ## Next (production-grade gates)
 
-- **More real-database coverage**: DM8, Oracle, DB2, ClickHouse, Trino remain manual-only (MySQL/PostgreSQL/SQL Server now run in CI).
-- **English i18n** — user-facing messages are currently Chinese; add a message catalog and `JMG_LANG` (docs/metadata are already bilingual).
-- **HTTP/SSE transport** with token auth, for remote/team deployments.
 - Broader SQL guard coverage beyond the current denylist: procedural bodies, unknown/UDF side effects, vendor-specific quoting not yet handled, and/or an optional AST parser for writable connections.
-- Statement-level cancel on timeout (abort the JDBC statement, not just the MCP request).
+- npm / MCP Registry publishing once an npm publishing credential is available (the release workflow already skips npm when `NPM_TOKEN` is absent).
+- TLS termination and per-client tokens/OIDC in front of the HTTP transport for shared team deployments (the built-in HTTP server is stateless with one shared Bearer token and no TLS).
 
 ## Non-goals
 

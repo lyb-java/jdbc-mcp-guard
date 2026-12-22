@@ -17,9 +17,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -46,14 +49,23 @@ import java.util.regex.Pattern;
  *         {"id":2,"op":"write", ...同上, "dryRun":false,"maxAffected":1000}
  *         {"id":3,"op":"ping"}
  *         {"id":4,"op":"close"}
+ *         {"id":0,"op":"cancel","target":1,"reason":"cancelled"}   （按请求 id 取消正在执行的 Statement）
  *   响应：{"id":1,"ok":true,"rows":[[...]],"headers":[...],"count":n,"truncated":false}
  *         {"id":2,"ok":true,"affected":n,"committed":true}
  *         {"id":3,"ok":true,"alive":true,"conns":n}
  *   失败：{"id":1,"ok":false,"error":"消息"} / 连接建立失败额外带 "connError":true
+ *         {"id":1,"ok":false,"cancelled":true,"timedOut":true,"error":"query cancelled"}
  * 结构化 rows 数组（而非渲染文本）——渲染交给 Node 侧，单一职责。
  * 退出：stdin 关闭、收到 close、或 Node 侧空闲回收时 kill。
  */
 public class DbQueryDaemon {
+
+    private static boolean english() {
+        String lang = System.getenv("JMG_LANG");
+        if (lang == null) return false;
+        String s = lang.trim().toLowerCase(Locale.ROOT);
+        return s.equals("en") || s.startsWith("en-") || s.startsWith("en_");
+    }
 
     private static final PrintStream OUT = newPrintStream();
     private static final Object OUT_LOCK = new Object();
@@ -69,6 +81,16 @@ public class DbQueryDaemon {
     // 每个 JVM 最多挂几个库连接；线程池大小 = 同时执行多少条查询
     private static final int MAX_CONNS = Integer.getInteger("dbq.maxConns", 4);
     private static final int THREADS = Integer.getInteger("dbq.threads", 4);
+    // 运行中的请求: id -> Req；以及已创建的 Statement: id -> Statement，供 op=cancel / 超时看门狗取消。
+    private static final ConcurrentHashMap<Long, Req> ACTIVE = new ConcurrentHashMap<Long, Req>();
+    private static final ConcurrentHashMap<Long, Statement> STATEMENTS = new ConcurrentHashMap<Long, Statement>();
+    private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(new java.util.concurrent.ThreadFactory() {
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "dbq-cancel-watchdog");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     // accessOrder=true：迭代顺序 = 最久未用在前，淘汰时直接取第一个
     private static final LinkedHashMap<String, Conn> CONNS =
@@ -112,9 +134,13 @@ public class DbQueryDaemon {
         int timeout = 0;
         boolean dryRun = false;
         int maxAffected = 0;
+        long id = 0;
+        volatile boolean cancelled = false;
+        volatile String cancelReason = "cancelled";
 
         static Req parse(String json) {
             Req r = new Req();
+            r.id = longOf(json, "id");
             r.url = nvl(strOf(json, "url"));
             r.user = nvl(strOf(json, "user"));
             r.password = nvl(strOf(json, "password"));
@@ -142,6 +168,11 @@ public class DbQueryDaemon {
         while ((line = in.readLine()) != null) {
             if (line.trim().isEmpty()) continue;
             final String request = line;
+            // 取消必须在读线程直接处理：线程池可能正被慢查询占满，排队就失去意义。
+            if ("cancel".equals(strOf(line, "op"))) {
+                respond(handleCancel(line));
+                continue;
+            }
             try {
                 pool.submit(new Runnable() {
                     public void run() {
@@ -149,9 +180,12 @@ public class DbQueryDaemon {
                     }
                 });
             } catch (RejectedExecutionException e) {
-                respond("{\"ok\":false,\"error\":\"daemon 线程池已满\"}");
+                respond(english()
+                        ? "{\"ok\":false,\"error\":\"daemon thread pool is full\"}"
+                        : "{\"ok\":false,\"error\":\"daemon 线程池已满\"}");
             }
         }
+        cancelAllActive("shutdown");
         pool.shutdown();
         try {
             pool.awaitTermination(5, TimeUnit.SECONDS);
@@ -170,30 +204,88 @@ public class DbQueryDaemon {
     private static String handle(String json) {
         long id = longOf(json, "id");
         String op = strOf(json, "op");
+        Req req = null;
         try {
             if ("ping".equals(op)) {
                 return "{\"id\":" + id + ",\"ok\":true,\"alive\":true,\"conns\":" + connCount() + "}";
             }
             if ("close".equals(op)) {
+                cancelAllActive("shutdown");
                 closeAll();
                 return "{\"id\":" + id + ",\"ok\":true}";
             }
             if ("query".equals(op)) {
-                return doQuery(id, Req.parse(json));
+                req = Req.parse(json);
+                ACTIVE.put(id, req);
+                return doQuery(id, req);
             }
             if ("write".equals(op)) {
-                return doWrite(id, Req.parse(json));
+                req = Req.parse(json);
+                ACTIVE.put(id, req);
+                return doWrite(id, req);
             }
             return "{\"id\":" + id + ",\"ok\":false,\"error\":\"unknown op: " + escape(op) + "\"}";
         } catch (ConnOpenException e) {
             return "{\"id\":" + id + ",\"ok\":false,\"connError\":true,\"error\":\"" + escape(e.getMessage()) + "\"}";
         } catch (Throwable t) {
+            if (req != null && req.cancelled) return cancelledResponse(id, req);
             return "{\"id\":" + id + ",\"ok\":false,\"error\":\"" + escape(String.valueOf(t.getMessage())) + "\"}";
+        } finally {
+            ACTIVE.remove(id);
+            STATEMENTS.remove(id);
+        }
+    }
+
+    private static String cancelledResponse(long id, Req r) {
+        boolean timedOut = "timeout".equals(r.cancelReason);
+        return "{\"id\":" + id + ",\"ok\":false,\"cancelled\":true,\"timedOut\":" + timedOut
+                + ",\"error\":\"" + (timedOut ? "query cancelled (timeout)" : "query cancelled") + "\"}";
+    }
+
+    private static String handleCancel(String json) {
+        long id = longOf(json, "id");
+        long target = longOf(json, "target");
+        String reason = strOf(json, "reason");
+        Req r = ACTIVE.get(target);
+        boolean found = false;
+        if (r != null) {
+            r.cancelReason = "timeout".equals(reason) ? "timeout" : "cancelled";
+            r.cancelled = true;
+            found = true;
+        }
+        Statement st = STATEMENTS.get(target);
+        if (st != null) {
+            try {
+                st.cancel();
+                found = true;
+            } catch (Throwable ignore) {
+                /* 驱动不支持 cancel：请求仍会标记为 cancelled，返回明确错误 */
+            }
+        }
+        return "{\"id\":" + id + ",\"ok\":true,\"target\":" + target + ",\"cancelled\":" + found + "}";
+    }
+
+    private static void cancelAllActive(String reason) {
+        for (Long id : ACTIVE.keySet()) {
+            Req r = ACTIVE.get(id);
+            if (r != null) {
+                r.cancelReason = reason;
+                r.cancelled = true;
+            }
+            Statement st = STATEMENTS.get(id);
+            if (st != null) {
+                try {
+                    st.cancel();
+                } catch (Throwable ignore) {
+                    /* 尽力而为 */
+                }
+            }
         }
     }
 
     // ── 查询：连接断掉自动重开重试一次（SELECT 幂等）──────────────────────────
     private static String doQuery(long id, Req r) throws Exception {
+        if (r.cancelled) return cancelledResponse(id, r);
         Conn conn = open(r);
         SQLException failure = null;
         conn.lock.lock();
@@ -204,9 +296,11 @@ public class DbQueryDaemon {
         } finally {
             conn.lock.unlock();
         }
+        if (r.cancelled) return cancelledResponse(id, r);
         if (!broken(failure)) throw failure;
         drop(r.key, conn);
         Conn retry = open(r);
+        if (r.cancelled) return cancelledResponse(id, r);
         retry.lock.lock();
         try {
             return runQuery(id, retry.c, r);
@@ -217,45 +311,77 @@ public class DbQueryDaemon {
 
     private static String runQuery(long id, Connection c, Req r) throws SQLException {
         try (Statement stmt = c.createStatement()) {
+            STATEMENTS.put(id, stmt);
+            ScheduledFuture<?> watchdog = null;
             if (r.timeout > 0) {
                 try {
                     stmt.setQueryTimeout(r.timeout);
                 } catch (Exception ignore) {
                     /* 驱动可能不支持 */
                 }
+                watchdog = armWatchdog(id, r, stmt, r.timeout);
             }
-            boolean hasRs = stmt.execute(r.sql);
-            if (!hasRs) {
-                return "{\"id\":" + id + ",\"ok\":true,\"count\":0,\"headers\":[],\"rows\":[]}";
-            }
-            try (ResultSet rs = stmt.getResultSet()) {
-                ResultSetMetaData meta = rs.getMetaData();
-                int colCount = meta.getColumnCount();
-                List<String> headers = new ArrayList<String>();
-                for (int col = 1; col <= colCount; col++) headers.add(meta.getColumnLabel(col));
-                List<List<String>> rows = new ArrayList<List<String>>();
-                boolean truncated = false;
-                while (rs.next()) {
-                    if (r.maxRows > 0 && rows.size() >= r.maxRows) {
-                        truncated = true;
-                        break;
-                    }
-                    List<String> row = new ArrayList<String>(colCount);
-                    for (int col = 1; col <= colCount; col++) row.add(rs.getString(col));
-                    rows.add(row);
+            try {
+                boolean hasRs = stmt.execute(r.sql);
+                if (!hasRs) {
+                    return "{\"id\":" + id + ",\"ok\":true,\"count\":0,\"headers\":[],\"rows\":[]}";
                 }
-                StringBuilder sb = new StringBuilder();
-                sb.append("{\"id\":").append(id).append(",\"ok\":true,\"count\":").append(rows.size())
-                        .append(",\"truncated\":").append(truncated)
-                        .append(",\"headers\":").append(toJsonArray(headers))
-                        .append(",\"rows\":").append(toJsonMatrix(rows)).append("}");
-                return sb.toString();
+                try (ResultSet rs = stmt.getResultSet()) {
+                    ResultSetMetaData meta = rs.getMetaData();
+                    int colCount = meta.getColumnCount();
+                    List<String> headers = new ArrayList<String>();
+                    for (int col = 1; col <= colCount; col++) headers.add(meta.getColumnLabel(col));
+                    List<List<String>> rows = new ArrayList<List<String>>();
+                    boolean truncated = false;
+                    while (rs.next()) {
+                        if (r.maxRows > 0 && rows.size() >= r.maxRows) {
+                            truncated = true;
+                            break;
+                        }
+                        List<String> row = new ArrayList<String>(colCount);
+                        for (int col = 1; col <= colCount; col++) row.add(rs.getString(col));
+                        rows.add(row);
+                    }
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("{\"id\":").append(id).append(",\"ok\":true,\"count\":").append(rows.size())
+                            .append(",\"truncated\":").append(truncated)
+                            .append(",\"headers\":").append(toJsonArray(headers))
+                            .append(",\"rows\":").append(toJsonMatrix(rows)).append("}");
+                    return sb.toString();
+                }
+            } catch (SQLException e) {
+                if (r.cancelled) return cancelledResponse(id, r);
+                throw e;
+            } finally {
+                if (watchdog != null) watchdog.cancel(false);
+                STATEMENTS.remove(id, stmt);
             }
+        }
+    }
+
+    private static ScheduledFuture<?> armWatchdog(final long id, final Req r, final Statement stmt, int seconds) {
+        try {
+            return WATCHDOG.schedule(new Runnable() {
+                public void run() {
+                    Req active = ACTIVE.get(id);
+                    if (active == null) return;
+                    active.cancelReason = "timeout";
+                    active.cancelled = true;
+                    try {
+                        stmt.cancel();
+                    } catch (Throwable ignore) {
+                        /* 驱动不支持 cancel */
+                    }
+                }
+            }, seconds, TimeUnit.SECONDS);
+        } catch (Throwable ignore) {
+            return null;
         }
     }
 
     // ── 写：绝不自动重试（可能已部分执行）────────────────────────────────────
     private static String doWrite(long id, Req r) throws Exception {
+        if (r.cancelled) return cancelledResponse(id, r);
         Conn conn = open(r);
         conn.lock.lock();
         try {
@@ -263,30 +389,52 @@ public class DbQueryDaemon {
             boolean prevAuto = c.getAutoCommit();
             boolean prevReadOnly = c.isReadOnly();
             try {
-                c.setReadOnly(false);
+                try {
+                    c.setReadOnly(false);
+                } catch (Exception ignore) {
+                    /* 部分驱动不支持 setReadOnly */
+                }
                 c.setAutoCommit(false);
                 try (Statement stmt = c.createStatement()) {
+                    STATEMENTS.put(id, stmt);
+                    ScheduledFuture<?> watchdog = null;
                     if (r.timeout > 0) {
                         try {
                             stmt.setQueryTimeout(r.timeout);
                         } catch (Exception ignore) {
                             /* 驱动可能不支持 */
                         }
+                        watchdog = armWatchdog(id, r, stmt, r.timeout);
                     }
-                    boolean hasRs = stmt.execute(r.sql);
-                    int affected = hasRs ? 0 : stmt.getUpdateCount();
-                    if (r.maxAffected > 0 && affected > r.maxAffected) {
-                        c.rollback();
-                        return "{\"id\":" + id + ",\"ok\":true,\"affected\":" + affected
-                                + ",\"committed\":false,\"aborted\":\"exceeds-max-affected(" + r.maxAffected + ")\"}";
+                    try {
+                        boolean hasRs = stmt.execute(r.sql);
+                        int affected = hasRs ? 0 : stmt.getUpdateCount();
+                        if (r.maxAffected > 0 && affected > r.maxAffected) {
+                            c.rollback();
+                            return "{\"id\":" + id + ",\"ok\":true,\"affected\":" + affected
+                                    + ",\"committed\":false,\"aborted\":\"exceeds-max-affected(" + r.maxAffected + ")\"}";
+                        }
+                        if (r.dryRun) {
+                            c.rollback();
+                            return "{\"id\":" + id + ",\"ok\":true,\"affected\":" + affected
+                                    + ",\"committed\":false,\"dryRun\":true}";
+                        }
+                        c.commit();
+                        return "{\"id\":" + id + ",\"ok\":true,\"affected\":" + affected + ",\"committed\":true}";
+                    } catch (Exception e) {
+                        if (r.cancelled) {
+                            try {
+                                c.rollback();
+                            } catch (Exception ignore) {
+                                /* 连接已坏时回滚会抛 */
+                            }
+                            return cancelledResponse(id, r);
+                        }
+                        throw e;
+                    } finally {
+                        if (watchdog != null) watchdog.cancel(false);
+                        STATEMENTS.remove(id, stmt);
                     }
-                    if (r.dryRun) {
-                        c.rollback();
-                        return "{\"id\":" + id + ",\"ok\":true,\"affected\":" + affected
-                                + ",\"committed\":false,\"dryRun\":true}";
-                    }
-                    c.commit();
-                    return "{\"id\":" + id + ",\"ok\":true,\"affected\":" + affected + ",\"committed\":true}";
                 }
             } catch (Exception e) {
                 // 异常路径必须显式回滚：否则下面 setAutoCommit(true) 可能提交活动事务，

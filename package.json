@@ -1,6 +1,6 @@
 {
   "name": "jdbc-mcp-guard",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "MCP gateway for any JDBC database: read-only queries, tiered writes (DML / DDL / destructive), full audit, optional dsh-credential-bridge password references, and a DSH plugin bundle. Works with DM, MySQL, PostgreSQL, Oracle, SQL Server, Kingbase, openGauss, OceanBase, ClickHouse, DB2 and any JDBC driver.",
   "mcpName": "io.github.lyb-java/jdbc-mcp-guard",
   "license": "MIT",
@@ -18,6 +18,7 @@
   },
   "files": [
     "cli.js",
+    "i18n.js",
     "server.js",
     "credential-bridge.js",
     "write-guard.js",
@@ -39,9 +40,12 @@
   ],
   "scripts": {
     "start": "node server.js",
-    "test": "node test/readonly-guard.test.js && node test/regress.js && node test/credential-ref.test.js",
+    "test": "node test/readonly-guard.test.js && node test/regress.js && node test/credential-ref.test.js && node test/http-transport.test.js && node test/timeout-cancel.test.js && node test/i18n.test.js",
     "test:readonly": "node test/readonly-guard.test.js",
     "test:credential": "node test/credential-ref.test.js",
+    "test:http": "node test/http-transport.test.js",
+    "test:cancel": "node test/timeout-cancel.test.js",
+    "test:i18n": "node test/i18n.test.js",
     "test:pack": "node test/pack-smoke.js",
     "build:java": "node scripts/build-java.js",
     "prepublishOnly": "npm run build:java",

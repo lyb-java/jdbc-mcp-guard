@@ -28,6 +28,19 @@ import java.util.regex.Pattern;
  *                   "readOnly": true } }             // 可选：是否强制只读连接（默认 true）
  */
 public class DbQuery {
+    private static final boolean EN = isEnglish();
+
+    private static boolean isEnglish() {
+        String lang = System.getenv("JMG_LANG");
+        if (lang == null) return false;
+        String s = lang.trim().toLowerCase(java.util.Locale.ROOT);
+        return s.equals("en") || s.startsWith("en-") || s.startsWith("en_");
+    }
+
+    private static String tr(String zh, String en) {
+        return EN ? en : zh;
+    }
+
 
     /** 批量模式的分隔标记：由上层写入 SQL 文件时插入，避免命令行引号问题 */
     static final String MULTI_MARKER = "\n--@@BATCH_SPLIT@@--\n";
@@ -106,12 +119,15 @@ public class DbQuery {
             System.out.println("Universal Database Query CLI (read-only by default)");
             System.out.println("Usage: DbQuery \"<SQL>\" [--json] [--config <path>] [--file <sqlPath>] [--output <path>]");
             System.out.println("                 [--url <jdbc:...>] [--driver <class>] [--timeout <sec>] [--max-rows <n>]");
-            System.out.println("                 [--password-stdin]   从 stdin 首行读取密码（覆盖配置中的 password；不落盘/不进 argv）");
-            System.out.println("       DbQuery ... --multi                            批量只读：SQL 文件里用 --@@BATCH_SPLIT@@-- 分隔多条");
-            System.out.println("       DbQuery ... --write [--dry-run] [--max-affected <n>]   写模式：事务 + 影响行数上限，--dry-run 执行后回滚");
+            System.out.println("                 [--password-stdin]   " + tr("从 stdin 首行读取密码（覆盖配置中的 password；不落盘/不进 argv）",
+                    "read the password from the first line of stdin (overrides config password; never on disk or argv)"));
+            System.out.println("       DbQuery ... --multi                            " + tr("批量只读：SQL 文件里用 --@@BATCH_SPLIT@@-- 分隔多条",
+                    "batch read-only: separate statements with --@@BATCH_SPLIT@@-- in the SQL file"));
+            System.out.println("       DbQuery ... --write [--dry-run] [--max-affected <n>]   " + tr("写模式：事务 + 影响行数上限，--dry-run 执行后回滚",
+                    "write mode: transaction + row cap; --dry-run executes then rolls back"));
             System.out.println("Dialects: dm, mysql/mariadb/tidb/oceanbase/starrocks/doris/goldendb,");
             System.out.println("          postgresql/opengauss/gaussdb/kingbase/highgo/vastbase, mssql, oracle,");
-            System.out.println("          sqlite, db2, clickhouse, hive2, trino, presto, h2（其它库用 url + driverClass）");
+            System.out.println("          sqlite, db2, clickhouse, hive2, trino, presto, h2 " + tr("（其它库用 url + driverClass）", "(other databases: url + driverClass)"));
             return;
         }
 
@@ -227,8 +243,9 @@ public class DbQuery {
             } else {
                 String[] spec = dialectSpec(cfgDialect);
                 if (spec == null) {
-                    System.err.println("[ERROR] 未知方言: " + cfgDialect
-                            + " —— 可在配置里加 \"url\"(JDBC URL) 与 \"driverClass\" 支持任意数据库。");
+                    System.err.println("[ERROR] " + tr("未知方言: ", "unknown dialect: ") + cfgDialect
+                            + tr(" —— 可在配置里加 \"url\"(JDBC URL) 与 \"driverClass\" 支持任意数据库。",
+                            " — add \"url\" (JDBC URL) and \"driverClass\" to the config to support any database."));
                     System.exit(1);
                     return;
                 }
@@ -289,7 +306,7 @@ public class DbQuery {
                                         dumpResultSet(rs, jsonMode, maxRows, out);
                                     }
                                 } else {
-                                    out.printf("执行成功，影响行数: %d%n", stmt.getUpdateCount());
+                                    out.printf(tr("执行成功，影响行数: %d%n", "Executed successfully, rows affected: %d%n"), stmt.getUpdateCount());
                                 }
                             } catch (Exception ex) {
                                 out.println("@@ERROR " + ex.getMessage());
@@ -322,7 +339,7 @@ public class DbQuery {
                             dumpResultSet(rs, jsonMode, maxRows, out);
                         }
                     } else {
-                        out.printf("执行成功，影响行数: %d%n", stmt.getUpdateCount());
+                        out.printf(tr("执行成功，影响行数: %d%n", "Executed successfully, rows affected: %d%n"), stmt.getUpdateCount());
                     }
                     if (outputPath != null) out.close();
                 }
@@ -366,7 +383,8 @@ public class DbQuery {
             out.println("]");
             if (truncated) {
                 System.out.flush();
-                System.err.println("(结果已截断，仅显示前 " + maxRows + " 行；请加 LIMIT 或调大 maxRows)");
+                if (EN) System.err.println("(Result truncated: showing only the first " + maxRows + " rows; add LIMIT or raise maxRows)");
+                else System.err.println("(结果已截断，仅显示前 " + maxRows + " 行；请加 LIMIT 或调大 maxRows)");
             }
         } else {
             String[] headers = new String[colCount];
@@ -396,8 +414,8 @@ public class DbQuery {
             printSeparator(widths, out);
             for (String[] r : rows) printRow(r, widths, out);
             out.println();
-            out.printf("(共 %d 条记录)%s%n", rows.size(),
-                    truncated ? "（已截断，仅显示前 " + maxRows + " 行，请加 LIMIT）" : "");
+            out.printf(EN ? "(%d rows returned)%s%n" : "(共 %d 条记录)%s%n", rows.size(),
+                    truncated ? (EN ? " (truncated, showing only the first " + maxRows + " rows; add LIMIT)" : "（已截断，仅显示前 " + maxRows + " 行，请加 LIMIT）") : "");
         }
     }
 

@@ -47,6 +47,7 @@ function walk(relFile) {
 }
 walk("server.js");
 if (!copiedFiles.has("package.json")) missing.push("Dockerfile -> package.json");
+if (!copiedDirs.some((d) => d === "locale/" || d === "locale")) missing.push("Dockerfile -> locale/messages.en.json");
 
 if (missing.length) {
   console.error("Dockerfile is missing runtime modules required by server.js:");

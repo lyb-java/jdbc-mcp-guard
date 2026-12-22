@@ -138,3 +138,178 @@ jobs:
           JMG_TEST_MSSQL_USER: sa
           JMG_TEST_MSSQL_PASSWORD: "Jmg_Test_2026!Pass"
         run: node test/real-db.test.js
+  realdb-clickhouse:
+    name: Real DB (ClickHouse)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: clickhouse/clickhouse-server:24.8
+        ports: ["8123:8123"]
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run ClickHouse integration suite
+        env:
+          JMG_TEST_CLICKHOUSE_HOST: 127.0.0.1
+          JMG_TEST_CLICKHOUSE_PORT: "8123"
+          JMG_TEST_CLICKHOUSE_DATABASE: default
+          JMG_TEST_CLICKHOUSE_USER: default
+        run: node test/real-db.test.js
+  realdb-trino:
+    name: Real DB (Trino)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: trinodb/trino:451
+        ports: ["8080:8080"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run Trino integration suite
+        env:
+          JMG_TEST_TRINO_HOST: 127.0.0.1
+          JMG_TEST_TRINO_PORT: "8080"
+          JMG_TEST_TRINO_DATABASE: tpch
+          JMG_TEST_TRINO_USER: trino
+          JMG_TEST_TRINO_SCHEMA: tiny
+        run: node test/real-db.test.js
+  realdb-oracle:
+    name: Real DB (Oracle Free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      db:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_RANDOM_PASSWORD: "true"
+          APP_USER: JMG_TEST
+          APP_USER_PASSWORD: JmgTest2026
+        ports: ["1521:1521"]
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+          --health-start-period 30s
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run Oracle integration suite
+        env:
+          JMG_TEST_ORACLE_HOST: 127.0.0.1
+          JMG_TEST_ORACLE_PORT: "1521"
+          JMG_TEST_ORACLE_DATABASE: JMG_TEST
+          JMG_TEST_ORACLE_USER: JMG_TEST
+          JMG_TEST_ORACLE_PASSWORD: JmgTest2026
+          JMG_TEST_ORACLE_URL: jdbc:oracle:thin:@//127.0.0.1:1521/FREEPDB1
+          JMG_TEST_ORACLE_DRIVER: oracle.jdbc.OracleDriver
+          JMG_TEST_ORACLE_SCHEMA: JMG_TEST
+        run: node test/real-db.test.js
+  realdb-db2:
+    name: Real DB (DB2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      db:
+        image: icr.io/db2_community/db2:11.5.8.0
+        env:
+          LICENSE: accept
+          DB2INSTANCE: db2inst1
+          DB2INST1_PASSWORD: JmgTest2026
+          DBNAME: jmg_test
+          ARCHIVE_LOGS: "false"
+          AUTOCONFIG: "false"
+        ports: ["50000:50000"]
+        options: >-
+          --privileged=true
+          --health-cmd "su - db2inst1 -c \"db2 -t CONNECT TO jmg_test;\""
+          --health-interval 30s
+          --health-timeout 20s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run DB2 integration suite
+        env:
+          JMG_TEST_DB2_HOST: 127.0.0.1
+          JMG_TEST_DB2_PORT: "50000"
+          JMG_TEST_DB2_DATABASE: jmg_test
+          JMG_TEST_DB2_USER: db2inst1
+          JMG_TEST_DB2_PASSWORD: JmgTest2026
+          JMG_TEST_DB2_URL: jdbc:db2://127.0.0.1:50000/jmg_test
+          JMG_TEST_DB2_DRIVER: com.ibm.db2.jcc.DB2Driver
+          JMG_TEST_DB2_SCHEMA: DB2INST1
+        run: node test/real-db.test.js
+  realdb-dm:
+    name: Real DB (Dameng DM8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      db:
+        image: yhl452493373/dm8:dm8_20260710_x86_rh7_64
+        env:
+          CASE_SENSITIVE: "N"
+          CHARSET: "1"
+          SYSDBA_PWD: JmgTest2026
+          SYSAUDITOR_PWD: JmgTest2026
+        ports: ["5236:5236"]
+        options: >-
+          --privileged=true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Run Dameng integration suite
+        env:
+          JMG_TEST_DM_HOST: 127.0.0.1
+          JMG_TEST_DM_PORT: "5236"
+          JMG_TEST_DM_DATABASE: SYSDBA
+          JMG_TEST_DM_USER: SYSDBA
+          JMG_TEST_DM_PASSWORD: JmgTest2026
+          JMG_TEST_DM_URL: "jdbc:dm://127.0.0.1:5236?useSSL=false&charset=UTF-8"
+          JMG_TEST_DM_DRIVER: dm.jdbc.driver.DmDriver
+          JMG_TEST_DM_SCHEMA: SYSDBA
+        run: node test/real-db.test.js

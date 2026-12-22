@@ -5,6 +5,7 @@
  * 一列一行而不是聚合：跨方言不必记住 string_agg / group_concat 的差异。
  */
 const q = (v) => String(v == null ? "" : v).replace(/'/g, "''");
+const { M } = require("./i18n.js");
 
 const FAMILY = {
   dm: "dm",
@@ -24,7 +25,7 @@ function buildIndexSql(meta, table, schema) {
   const fam = FAMILY[String(meta.dialect || "").toLowerCase()];
   const t = String(table || "");
   const sc = String(schema || meta.database || "");
-  if (!t) return { error: "缺少 table 参数。" };
+  if (!t) return { error: M("缺少 table 参数。") };
 
   if (fam === "sqlite") {
     const tt = q(t);
@@ -139,12 +140,12 @@ function buildIndexSql(meta, table, schema) {
     };
   }
   if (fam === "trino") {
-    return { error: "Trino/Presto 的 information_schema 不暴露索引信息，db_indexes 不支持；可用 db_query 查 information_schema.columns。" };
+    return { error: M("Trino/Presto 的 information_schema 不暴露索引信息，db_indexes 不支持；可用 db_query 查 information_schema.columns。") };
   }
   if (fam === "h2") {
-    return { error: "H2 暂不支持 db_indexes；可用 db_query 查 INFORMATION_SCHEMA.INDEXES。" };
+    return { error: M("H2 暂不支持 db_indexes；可用 db_query 查 INFORMATION_SCHEMA.INDEXES。") };
   }
-  return { error: `方言 ${meta.dialect} 暂不支持 db_indexes。` };
+  return { error: M("方言 {0} 暂不支持 db_indexes。", [meta.dialect]) };
 }
 
 module.exports = { buildIndexSql };

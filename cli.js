@@ -7,6 +7,7 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { M } = require("./i18n.js");
 
 // CLI 默认不启常驻 JVM：跑完即退出（需要常驻时设 JMG_NO_DAEMON=0）
 if (process.env.JMG_NO_DAEMON === undefined) process.env.JMG_NO_DAEMON = "1";
@@ -18,14 +19,15 @@ function usage() {
   const lines = [
     "jdbc-mcp-guard CLI",
     "",
-    "  jdbc-mcp-guard                      启动 MCP stdio server",
-    "  jdbc-mcp-guard connections          列出连接与写权限",
-    '  jdbc-mcp-guard query --sql "..."    只读查询（--file <path> 从文件读）',
-    "                  --conn X（必填，别名 --connection；没有默认库） [--format table|json] [--max-rows 200] [--timeout 30]",
-    '  jdbc-mcp-guard exec  --sql "..." --reason "..."   写操作（默认预演）',
+    M("  jdbc-mcp-guard                      启动 MCP stdio server"),
+    M("  jdbc-mcp-guard connections          列出连接与写权限"),
+    M("  jdbc-mcp-guard query --sql \"...\"    只读查询（--file <path> 从文件读）"),
+    M("                  --conn X（必填，别名 --connection；没有默认库） [--format table|json] [--max-rows 200] [--timeout 30]"),
+    M("  jdbc-mcp-guard exec  --sql \"...\" --reason \"...\"   写操作（默认预演）"),
+    M("  jdbc-mcp-guard --http --port 8787     以 HTTP/SSE 传输启动（Bearer token 来自 JMG_HTTP_TOKEN 或 $JMG_HOME/http-token）"),
     "                  [--conn X] [--confirm YES] [--max-affected 1000] [--timeout 120]",
     "",
-    "环境变量：JMG_HOME（默认 ~/.jdbc-mcp-guard）、JMG_ACTOR、JMG_MAX_DAEMONS、JMG_SCHEMA_TTL_MS",
+    M("环境变量：JMG_HOME（默认 ~/.jdbc-mcp-guard）、JMG_ACTOR、JMG_MAX_DAEMONS、JMG_SCHEMA_TTL_MS"),
   ];
   console.log(lines.join("\n"));
 }
@@ -54,7 +56,7 @@ function render(res) {
   const text = content.map((c) => c.text || "").join("\n").trim();
   if (res && res.isError) {
     runner.shutdown();
-    fail(text || "执行失败");
+    fail(text || M("执行失败"));
   }
   if (text) console.log(text);
 }
@@ -63,6 +65,19 @@ function render(res) {
   if (!argv.length) {
     const { run } = require("./server.js");
     await run();
+    return;
+  }
+
+  const transportInvocation =
+    argv[0] === "--http" || argv[0] === "http" || argv[0] === "serve" || argv[0] === "--stdio" ||
+    argv[0] === "--transport" || argv[0].startsWith("--transport=") || argv[0].startsWith("--port=") ||
+    argv[0].startsWith("--host=") || argv[0].startsWith("--token-file=");
+  if (transportInvocation) {
+    const { run } = require("./server.js");
+    let runArgs = argv.slice();
+    if (runArgs[0] === "serve") runArgs = runArgs.slice(1);
+    if (runArgs[0] === "http") runArgs[0] = "--http";
+    await run(runArgs);
     return;
   }
 
@@ -75,22 +90,22 @@ function render(res) {
     const { listConnections } = require("./server.js");
     const all = listConnections();
     if (!all.length) {
-      console.log("没有连接。把配置放到 " + (process.env.JMG_HOME || "~/.jdbc-mcp-guard") + "/connections/<name>.json");
+      console.log(M("没有连接。把配置放到 ") + (process.env.JMG_HOME || "~/.jdbc-mcp-guard") + "/connections/<name>.json");
       return;
     }
     for (const c of all) {
-      const perm = c.allowDestructive ? "⚠可写+DDL+破坏性" : c.allowDdl ? "⚠可写+DDL" : c.allowWrite ? "⚠可写" : "只读";
+      const perm = c.allowDestructive ? M("⚠可写+DDL+破坏性") : c.allowDdl ? M("⚠可写+DDL") : c.allowWrite ? M("⚠可写") : M("只读");
       const target = c.host ? c.host + ":" + c.port + "/" + (c.database || "") : (c.database || "");
       console.log(c.name + ": " + c.dialect + " " + target + " (user=" + (c.user || "?") + ") · " + perm);
     }
     return;
   }
 
-  if (cmd !== "query" && cmd !== "exec") fail("未知子命令：" + cmd + "（用 help 看用法）", 2);
+  if (cmd !== "query" && cmd !== "exec") fail(M("未知子命令：") + cmd + M("（用 help 看用法）"), 2);
 
   let sql = typeof opts.sql === "string" ? opts.sql : "";
   if (!sql && typeof opts.file === "string") sql = fs.readFileSync(path.resolve(opts.file), "utf8");
-  if (!sql || !sql.trim()) fail("缺少 --sql 或 --file", 2);
+  if (!sql || !sql.trim()) fail(M("缺少 --sql 或 --file"), 2);
   const connection =
     typeof opts.conn === "string"
       ? opts.conn
@@ -100,7 +115,7 @@ function render(res) {
   if (!connection) {
     const { listConnections } = require("./server.js");
     const names = listConnections().map((c) => c.name);
-    fail("缺少 --conn：必须显式指定连接名（没有默认库）。可用：" + (names.join(", ") || "(无连接)"), 2);
+    fail(M("缺少 --conn：必须显式指定连接名（没有默认库）。可用：") + (names.join(", ") || M("(无连接)")), 2);
   }
   const allowed =
     cmd === "query"
@@ -109,7 +124,7 @@ function render(res) {
   const unknown = Object.keys(opts).filter((k) => k !== "_" && !allowed.includes(k));
   if (unknown.length)
     fail(
-      "未知参数 " + unknown.map((k) => "--" + k).join(", ") + "；" + cmd + " 可用参数：" + allowed.map((k) => "--" + k).join(" "),
+      M("未知参数 ") + unknown.map((k) => "--" + k).join(", ") + "；" + cmd + M(" 可用参数：") + allowed.map((k) => "--" + k).join(" "),
       2
     );
 
@@ -128,7 +143,7 @@ function render(res) {
   }
 
   const reason = typeof opts.reason === "string" ? opts.reason : "";
-  if (!reason || reason.trim().length < 6) fail('写操作必须带 --reason "为什么要改"（≥6 字，会进审计）', 2);
+  if (!reason || reason.trim().length < 6) fail(M("写操作必须带 --reason \"为什么要改\"（≥6 字，会进审计）"), 2);
   const { runWrite } = require("./server.js");
   const res = await runWrite({
     sql: sql,

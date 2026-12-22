@@ -20,6 +20,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { M } = require("./i18n.js");
 
 const JMG_HOME = process.env.JMG_HOME || path.join(os.homedir(), ".jdbc-mcp-guard");
 const DAEMON_SRC = path.join(__dirname, "db", "DbQueryDaemon.java");
@@ -76,10 +77,13 @@ class Daemon {
     return this.spawnPromise;
   }
 
-  request(payload) {
+  request(payload, signal) {
     this.lastUsed = Date.now();
     this._touchIdle();
-    if (!this.proc) return Promise.resolve({ ok: false, error: "daemon 未启动" });
+    if (signal && signal.aborted) {
+      return Promise.resolve({ ok: false, error: "request cancelled", aborted: true, cancelled: true });
+    }
+    if (!this.proc) return Promise.resolve({ ok: false, error: M("daemon 未启动") });
     return new Promise((resolve) => {
       const id = this.nextId++;
       payload.id = id;
@@ -87,19 +91,50 @@ class Daemon {
       const budget = payload.timeout > 0
         ? Math.min(REQ_TIMEOUT_MS, Math.max(MIN_REQ_TIMEOUT_MS, payload.timeout * 1000 + 15000))
         : REQ_TIMEOUT_MS;
+      let settled = false;
+      const cleanup = () => {
+        const entry = this.pending.get(id);
+        if (entry) {
+          clearTimeout(entry.timer);
+          if (entry.signal && entry.onAbort) entry.signal.removeEventListener("abort", entry.onAbort);
+          this.pending.delete(id);
+        }
+      };
+      const settle = (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+      const onAbort = () => {
+        // MCP 客户端取消（notifications/cancelled / AbortSignal）→ 让正在执行的
+        // JDBC Statement 立刻 cancel()，而不是只丢下 Node 侧等待。
+        this.cancel(id, "cancelled");
+        settle({ ok: false, error: "request cancelled", aborted: true, cancelled: true });
+      };
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        resolve({ ok: false, error: "daemon 请求超时（" + budget + "ms）" });
+        // Node 侧协议预算耗尽（驱动不支持 queryTimeout 等）时也按请求 id 取消 Statement。
+        this.cancel(id, "timeout");
+        settle({ ok: false, error: M("daemon 请求超时（") + budget + "ms）", timedOut: true, cancelled: true });
       }, budget);
-      this.pending.set(id, { resolve, timer });
+      this.pending.set(id, { resolve: settle, timer, signal, onAbort });
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
       try {
         this.proc.stdin.write(JSON.stringify(payload) + "\n");
       } catch (e) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        resolve({ ok: false, error: "daemon 管道已断：" + e.message });
+        settle({ ok: false, error: M("daemon 管道已断：") + e.message });
       }
     });
+  }
+
+  /** Ask the Java daemon to cancel the Statement behind request `target`. */
+  cancel(target, reason) {
+    if (!this.proc) return;
+    try {
+      this.proc.stdin.write(JSON.stringify({ id: 0, op: "cancel", target, reason: reason || "cancelled" }) + "\n");
+    } catch {
+      /* pipe already closed */
+    }
   }
 
   kill(reason) {
@@ -107,7 +142,7 @@ class Daemon {
     this.proc = null;
     this.ready = false;
     this.buf = "";
-    this._rejectAll(reason || "daemon 已回收");
+    this._rejectAll(reason || M("daemon 已回收"));
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -131,7 +166,7 @@ class Daemon {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.onIdle(this);
-      this.kill("daemon 空闲回收");
+      this.kill(M("daemon 空闲回收"));
     }, IDLE_KILL_MS);
     if (this.idleTimer.unref) this.idleTimer.unref();
   }
@@ -139,6 +174,7 @@ class Daemon {
   _rejectAll(reason) {
     for (const [, v] of this.pending) {
       clearTimeout(v.timer);
+      if (v.signal && v.onAbort) v.signal.removeEventListener("abort", v.onAbort);
       v.resolve({ ok: false, error: reason });
     }
     this.pending.clear();
@@ -189,6 +225,7 @@ class Daemon {
         const entry = m.id && this.pending.get(m.id);
         if (entry) {
           clearTimeout(entry.timer);
+          if (entry.signal && entry.onAbort) entry.signal.removeEventListener("abort", entry.onAbort);
           this.pending.delete(m.id);
           entry.resolve(m);
         }
@@ -216,10 +253,10 @@ class Daemon {
           this.bootTimer = null;
         }
         if (reject) {
-          reject(new Error("daemon 启动失败（进程退出 exit " + code + "）" + this._stderrSummary()));
+          reject(new Error(M("daemon 启动失败（进程退出 exit ") + code + "）" + this._stderrSummary()));
         }
       }
-      this._rejectAll(code ? "daemon 进程退出（exit " + code + "）" + this._stderrSummary() : "daemon 进程退出");
+      this._rejectAll(code ? M("daemon 进程退出（exit ") + code + "）" + this._stderrSummary() : M("daemon 进程退出"));
     });
 
     return new Promise((resolve, reject) => {
@@ -231,7 +268,7 @@ class Daemon {
           const pendingReject = this.bootReject;
           this.bootResolver = null;
           this.bootReject = null;
-          if (pendingReject) pendingReject(new Error("daemon 启动超时（60s）：java 未就绪" + this._stderrSummary()));
+          if (pendingReject) pendingReject(new Error(M("daemon 启动超时（60s）：java 未就绪") + this._stderrSummary()));
           try {
             child.kill();
           } catch {
@@ -262,11 +299,11 @@ class Daemon {
       clearTimeout(this.bootTimer);
       this.bootTimer = null;
     }
-    this._rejectAll("daemon 异常：" + error.message);
+    this._rejectAll(M("daemon 异常：") + error.message);
     const reject = this.bootReject;
     this.bootResolver = null;
     this.bootReject = null;
-    if (reject) reject(new Error("daemon 启动失败：" + error.message + this._stderrSummary()));
+    if (reject) reject(new Error(M("daemon 启动失败：") + error.message + this._stderrSummary()));
   }
 }
 
@@ -277,7 +314,7 @@ class JavaRunner {
   }
 
   // ── 对外 API ──────────────────────────────────────────────────────────────
-  async query(conn, { sql, maxRows, timeout }) {
+  async query(conn, { sql, maxRows, timeout, signal }) {
     const r = await this._send(conn, {
       op: "query",
       url: conn.url,
@@ -287,12 +324,19 @@ class JavaRunner {
       sql,
       maxRows: maxRows || 0,
       timeout: timeout || 0,
-    });
-    if (r.connError) throw new Error("连接失败：" + (r.error || "未知") + driverHint(r.error, conn));
-    return r.ok ? r : { ok: false, error: r.error || "daemon query 失败", sqlError: true };
+    }, signal);
+    if (r.connError) throw new Error(M("连接失败：") + (r.error || M("未知")) + driverHint(r.error, conn));
+    return r.ok ? r : {
+      ok: false,
+      error: r.error || M("daemon query 失败"),
+      sqlError: !(r.cancelled || r.aborted || r.timedOut),
+      cancelled: r.cancelled === true || r.aborted === true || r.timedOut === true,
+      aborted: r.aborted === true,
+      timedOut: r.timedOut === true,
+    };
   }
 
-  async write(conn, { sql, dryRun, maxAffected, timeout }) {
+  async write(conn, { sql, dryRun, maxAffected, timeout, signal }) {
     const r = await this._send(conn, {
       op: "write",
       url: conn.url,
@@ -303,13 +347,20 @@ class JavaRunner {
       dryRun: Boolean(dryRun),
       maxAffected: maxAffected || 0,
       timeout: timeout || 0,
-    });
-    if (r.connError) throw new Error("连接失败：" + (r.error || "未知") + driverHint(r.error, conn));
-    return r.ok ? r : { ok: false, error: r.error || "daemon write 失败", sqlError: true };
+    }, signal);
+    if (r.connError) throw new Error(M("连接失败：") + (r.error || M("未知")) + driverHint(r.error, conn));
+    return r.ok ? r : {
+      ok: false,
+      error: r.error || M("daemon write 失败"),
+      sqlError: !(r.cancelled || r.aborted || r.timedOut),
+      cancelled: r.cancelled === true || r.aborted === true || r.timedOut === true,
+      aborted: r.aborted === true,
+      timedOut: r.timedOut === true,
+    };
   }
 
   shutdown() {
-    for (const d of this.daemons.values()) d.kill("daemon 关闭");
+    for (const d of this.daemons.values()) d.kill(M("daemon 关闭"));
     this.daemons.clear();
   }
 
@@ -329,11 +380,13 @@ class JavaRunner {
   }
 
   // ── 内部 ──────────────────────────────────────────────────────────────────
-  async _send(conn, payload) {
+  async _send(conn, payload, signal) {
+    if (signal && signal.aborted) return { ok: false, error: "request cancelled", aborted: true, cancelled: true };
     const daemon = await this._daemon(conn.classpath);
     await daemon.ensure();   // 进程被本机杀过/空闲回收过时自动拉起
+    if (signal && signal.aborted) return { ok: false, error: "request cancelled", aborted: true, cancelled: true };
     payload.key = connectionPoolKey({ ...conn, password: payload.password });
-    return daemon.request(payload);
+    return daemon.request(payload, signal);
   }
 
   async _daemon(classpath) {
@@ -376,7 +429,7 @@ class JavaRunner {
       for (const [cp, d] of this.daemons) {
         if (d === victim) this.daemons.delete(cp);
       }
-      victim.kill("daemon 池超限淘汰");
+      victim.kill(M("daemon 池超限淘汰"));
     }
   }
 }
@@ -395,8 +448,8 @@ function driverHint(error, conn) {
     .map((p) => path.basename(p))
     .filter(Boolean);
   return (
-    `（驱动类未加载：当前 JVM classpath = ${jars.join(", ") || "空"}；` +
-    `检查连接配置的 driverClass / driverJar，或 $JMG_HOME/drivers.json 的 aliases）`
+    M("（驱动类未加载：当前 JVM classpath = {0}；", [jars.join(", ") || M("空")]) +
+    M("检查连接配置的 driverClass / driverJar，或 $JMG_HOME/drivers.json 的 aliases）")
   );
 }
 

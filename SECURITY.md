@@ -4,9 +4,9 @@
 
 | Version | Supported |
 |---|---|
-| 0.7.x | Yes |
-| 0.6.x | Security fixes only; upgrade to 0.7.x for the credential-bridge hardening |
-| <= 0.5.x | No |
+| 0.10.x | Yes |
+| 0.9.x | Security fixes only; upgrade to 0.10.x for HTTP transport, English i18n and statement-level cancel |
+| <= 0.8.x | No |
 
 ## Reporting a vulnerability
 
@@ -34,6 +34,9 @@ I aim to acknowledge reports within a few days, agree on a disclosure timeline, 
 - **No default connection.** Every query/write/tool call must name a configured connection explicitly; missing names are rejected.
 - **Tiered write permissions.** Connections default to read-only; `allowWrite`, `allowDdl` and `allowDestructive` are independent opt-ins. DML/DDL require a reason, dry-run by default, WHERE enforcement on masked SQL, `maxAffected` rollback, and confirm="YES" for real commits.
 - **Statement gates are lexical, not a full SQL parser.** They reject writes/DDL/multi-statements, file I/O, row-locking clauses and a denylist of known side-effecting functions (`nextval`/`pg_sleep`/`load_extension`/ClickHouse `url()`/Oracle `UTL_*` …); Oracle `q'[...]'` alternative quoting is masked. Unknown user-defined functions, procedural bodies and vendor-specific quoting not listed in `ROADMAP.md` remain outside the lexer. Treat writable connections as powerful.
+- **Non-transactional engines fail closed on writes.** ClickHouse / Trino / Presto / Hive cannot roll back a transaction, so `dry-run` / `maxAffected` guarantees do not exist there; `db_execute` refuses writes on those dialects and only `db_query` remains available.
+- **Statement-level cancellation.** MCP request cancellation and statement timeouts call `Statement.cancel()` in the resident JVM daemon (plus a Java watchdog for drivers that ignore `setQueryTimeout`); cancelled writes roll back. One-shot JVM aborts kill the child process.
+- **HTTP/SSE transport is authenticated by default.** `/mcp`, `/sse` and `/messages` require `Authorization: Bearer <token>` (`JMG_HTTP_TOKEN` or an owner-readable `$JMG_HOME/http-token`, 32-byte hex). The server binds loopback unless `JMG_HTTP_ALLOW_REMOTE=1`, rejects non-allowlisted Host/Origin headers, and never logs the token value. It has no built-in TLS: terminate TLS and add per-user auth at a reverse proxy for remote/shared deployment.
 - **Credential-bridge passwords never reach the model.** `passwordRef` connections resolve the secret just-in-time over loopback (`POST /secret` with the state token and unlocked vault), pass it to the Java bridge over stdin, and never write it to tool output, `audit.jsonl`, argv or temp files. The daemon keeps the JDBC connection in memory; pool keys include a truncated SHA-256 fingerprint of the password so rotation opens a fresh connection.
 - **Credential bridge authorization is explicit.** The bridge requires its own release allowlist (`security.secret_release_entries`) and fails closed if its audit record cannot be written. Same-user processes are inside the trust boundary (see the bridge's `THREAT_MODEL.md`).
 - **Audit log** is written under `$JMG_HOME/audit.jsonl`; SQL previews mask string literals. Audit failures are surfaced in tool output but do not block reads.
@@ -47,3 +50,4 @@ I aim to acknowledge reports within a few days, agree on a disclosure timeline, 
 - Prefer `passwordRef` over plaintext `password` and list only the database entries JMG needs in the bridge's `security.secret_release_entries`.
 - Keep the default pin verification for official driver coordinates; if you add custom coordinates, supply `drivers.json` `checksums` for those filenames.
 - Review `audit.jsonl` after sensitive tasks and upgrade promptly.
+- For HTTP mode, keep the token file readable only by your OS user, rotate `JMG_HTTP_TOKEN` when sharing a host, and never expose port 8787 directly to an untrusted network without TLS.

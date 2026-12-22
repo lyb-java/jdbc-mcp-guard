@@ -13,6 +13,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { runner } = require("./java-runner.js");
+const { M } = require("./i18n.js");
 
 const JMG_HOME = process.env.JMG_HOME || path.join(os.homedir(), ".jdbc-mcp-guard");
 const { bridgeJarPath } = require("./java-bridge.js");
@@ -108,7 +109,7 @@ function renderTable(headers, rows) {
   const out = [line(headers), sep];
   for (const r of rows) out.push(line(r));
   out.push("");
-  out.push("(共 " + rows.length + " 条记录)");
+  out.push(M("(共 ") + rows.length + M(" 条记录)"));
   return out.join("\n");
 }
 
@@ -129,7 +130,7 @@ function daemonDisabled() {
   return process.env.JMG_NO_DAEMON === "1";
 }
 
-async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, format, resolvedPassword }) {
+async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, format, resolvedPassword, signal }) {
   if (daemonDisabled()) return null;
   const t = target(meta, driver, resolvedPassword);
   if (!t) return null;
@@ -140,39 +141,42 @@ async function tryDaemonQuery(meta, driver, { sql, sqls, maxRows, timeout, forma
   for (let i = 0; i < total; i++) {
     let r;
     try {
-      r = await runner.query(t, { sql: list[i], maxRows, timeout });
+      r = await runner.query(t, { sql: list[i], maxRows, timeout, signal });
     } catch (e) {
       // 连接/daemon 级失败：整批报错（交给 server 呈现为错误）
       return { error: String(e.message || e) };
     }
+    if (r.cancelled || r.aborted || r.timedOut) {
+      return { error: r.error || "request cancelled", aborted: true, cancelled: true };
+    }
     if (!r.ok) {
       // 单条调用与一次性路径保持同一契约：失败必须带 isError；批量才按块返回 @@ERROR。
-      if (!isBatch) return { error: r.error || "daemon query 失败" };
+      if (!isBatch) return { error: r.error || M("daemon query 失败") };
       // 单条失败只标记该块，不炸整批（与一次性进程 --multi 的 @@ERROR 语义一致）
       parts.push("【" + (i + 1) + "/" + total + "】 " + String(list[i]).replace(/\s+/g, " ").slice(0, 90) + "\n@@ERROR " + r.error);
       continue;
     }
     const head = "【" + (i + 1) + "/" + total + "】 " + String(list[i]).replace(/\s+/g, " ").slice(0, 90);
-    const truncated = r.truncated ? "（已截断，仅显示前 " + maxRows + " 行，请加 LIMIT）" : "";
+    const truncated = r.truncated ? M("（已截断，仅显示前 ") + maxRows + M(" 行，请加 LIMIT）") : "";
     const body = format === "json" ? renderJson(r.headers, r.rows) : renderTable(r.headers, r.rows);
     parts.push(head + "\n" + body + (truncated ? "\n" + truncated : ""));
   }
   return { text: parts.join("\n\n") };
 }
 
-async function tryDaemonWrite(meta, driver, { sql, dryRun, maxAffected, timeout, resolvedPassword }) {
+async function tryDaemonWrite(meta, driver, { sql, dryRun, maxAffected, timeout, resolvedPassword, signal }) {
   if (daemonDisabled()) return null;
   const t = target(meta, driver, resolvedPassword);
   if (!t) return null;
   let r;
   try {
-    r = await runner.write(t, { sql, dryRun, maxAffected, timeout });
+    r = await runner.write(t, { sql, dryRun, maxAffected, timeout, signal });
   } catch (e) {
     return { error: String(e.message || e) };
   }
   // 写请求一旦发到 daemon 就不能假定“没执行”：失败/超时都原样返回错误，
   // 绝不能让 server 把它当 null 再落一次一次性 JVM（可能重复写）。
-  if (!r.ok) return { error: r.error || "daemon write 失败" };
+  if (!r.ok) return { error: r.error || M("daemon write 失败"), aborted: Boolean(r.aborted || r.cancelled || r.timedOut), cancelled: Boolean(r.cancelled) };
   return { affected: r.affected, committed: r.committed, aborted: r.aborted || null, dryRun: r.dryRun || false };
 }
 

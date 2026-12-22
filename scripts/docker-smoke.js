@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Docker 冒烟：docker run -i 启动镜像 → initialize → tools/list 必须 8 个工具。
- * 用法：node scripts/docker-smoke.js [image]   （默认 jdbc-mcp-guard:0.9.0）
+ * 用法：node scripts/docker-smoke.js [image]   （默认 jdbc-mcp-guard:0.10.0）
  */
 const { spawn, execFileSync } = require("child_process");
 
-const image = process.argv[2] || "jdbc-mcp-guard:0.9.0";
+const image = process.argv[2] || "jdbc-mcp-guard:0.10.0";
 const DOCKER = process.env.DOCKER_BIN || "docker";
 
 const child = spawn(DOCKER, ["run", "-i", "--rm", image], { stdio: ["pipe", "pipe", "pipe"] });
