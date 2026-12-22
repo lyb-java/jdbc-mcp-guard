@@ -1,6 +1,6 @@
 # Credential-bridge + jdbc-mcp-guard quick start
 
-This guide connects **jdbc-mcp-guard 0.10.0+** to **dsh-credential-bridge 0.6.0+** so database passwords stay in the KeePassXC vault instead of `connections/*.json`. The integration is optional: without `passwordRef`, JMG keeps working with plaintext connection files.
+This guide connects **jdbc-mcp-guard 0.11.0+** to **dsh-credential-bridge 0.6.0+** so database passwords stay in the KeePassXC vault instead of `connections/*.json`. The integration is optional: without `passwordRef`, JMG keeps working with plaintext connection files.
 
 中文步骤见文末。
 
@@ -42,8 +42,8 @@ Edit `%LOCALAPPDATA%/kp-broker/config.json`:
 
 ## 3. Install jdbc-mcp-guard and reference the entry
 
-1. In DSH **Plugins → Add plugin** paste the JMG release tarball URL (v0.10.0 or newer):
-   `https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz`
+1. In DSH **Plugins → Add plugin** paste the JMG release tarball URL (v0.11.0 or newer):
+   `https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.11.0/jdbc-mcp-guard-0.11.0.tgz`
    If you previously used the bundled `db-query` MCP server or a manually mounted `mcp-db-query` entry, disable it first — otherwise two servers expose the same `db_*` tool names.
 2. Create the connection file under `~/.jdbc-mcp-guard/connections/<name>.json` (or `$JMG_HOME/connections`):
 
@@ -93,6 +93,6 @@ Never keep a plaintext `"password"` in the same file — having both is rejected
 
 1. 在 DSH 插件里安装 **dsh-credential-bridge 0.6.0+**，在侧栏打开凭证桥，配置 `.kdbx` 路径并解锁。
 2. 编辑 `%LOCALAPPDATA%/kp-broker/config.json`，在 `security.secret_release_entries` 白名单里只加入 JMG 要读的数据库条目名/路径（默认空 = 全拒）；保存后重新加载 broker。
-3. 安装 **jdbc-mcp-guard 0.10.0+**；如之前装过旧的 `db-query` MCP 或手工 `mcp-db-query` 条目，先停用，避免 `db_*` 工具重复。
+3. 安装 **jdbc-mcp-guard 0.11.0+**；如之前装过旧的 `db-query` MCP 或手工 `mcp-db-query` 条目，先停用，避免 `db_*` 工具重复。
 4. 在 `~/.jdbc-mcp-guard/connections/<名字>.json` 写 `dialect/host/port/database/user` 和 `"passwordRef": "条目名或路径"`，不要写 `password`。如有自定义状态目录可写对象形式 `{ "provider": "kp-broker", "entry": "...", "stateDir": "...", "port": 18765 }`。
 5. 重启 DSH / 开新会话，用 `db_connections` 确认密码来源为凭证桥，再用 `db_query` 执行 `SELECT 1`。凭证桥锁定后新的查询应被拒绝；解锁后恢复。

@@ -21,6 +21,19 @@ const SERVER = path.join(ROOT, "server.js");
 const TAG = "jmg-kpref-" + process.pid;
 const TMP = path.join(os.tmpdir(), TAG);
 fs.rmSync(TMP, { recursive: true, force: true });
+// Windows: the just-killed server's daemon JVM may still hold a file for a
+// moment while its stdin pipe closes. Retry the temp cleanup instead of
+// turning a passing suite into a transient EPERM failure.
+async function cleanupTmp() {
+  for (let i = 0; i < 25; i++) {
+    try {
+      fs.rmSync(TMP, { recursive: true, force: true });
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+}
 const HOME = path.join(TMP, "home");
 const CONN_DIR = path.join(HOME, "connections");
 const DRIVER_DIR = path.join(HOME, "drivers");
@@ -299,11 +312,11 @@ function startJmg(extraEnv = {}) {
   console.log(`\n== 结果：${pass} PASS / ${fail} FAIL ==`);
   if (fail) console.log("失败项：\n" + failures.map((f) => "  - " + f).join("\n"));
   await new Promise((resolve) => broker.close(resolve));
-  fs.rmSync(TMP, { recursive: true, force: true });
+  await cleanupTmp();
   process.exit(fail ? 1 : 0);
 })().catch(async (e) => {
   console.error("测试框架故障：", e && e.stack ? e.stack : e);
   try { await new Promise((resolve) => broker.close(resolve)); } catch { /* ignore */ }
-  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ignore */ }
+  try { await cleanupTmp(); } catch { /* ignore */ }
   process.exit(1);
 });

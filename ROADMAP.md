@@ -1,6 +1,11 @@
 # Roadmap
 
-## 0.10.0 (current)
+## 0.11.0 (current)
+
+- Lexical guard boundary hardening: outermost-only `WHERE` for `UPDATE`/`DELETE`/`MERGE` (subquery `WHERE` no longer satisfies), read-only strict function allowlist (`readonlyStrict` + `readonlyAllowFunctions`, built-in read functions + explicit entries, dangerous denylist precedence), sequence mutation rejection (`.NEXTVAL` on Oracle/DM, `NEXT VALUE FOR`), expanded dangerous-function/package denylist, MySQL ANSI_QUOTES quoted function names, explicit procedural-body rejection tests. 30 read-only + 98 write-guard assertions.
+- Still lexical, not a full SQL parser; strict mode is an opt-in allowlist and unknown/new vendor functions or procedural bodies need an AST/parser layer or database-side privileges for a formal guarantee.
+
+## 0.10.0
 
 - Runtime i18n: `JMG_LANG=en` (default zh) with `locale/messages.en.json` covering tool descriptions, guard/daemon/CLI/credential-bridge errors, HTTP/SSE errors and Java bridge messages; 253 catalog entries.
 - Transports: stdio (default) + stateless Streamable HTTP (`POST /mcp`) + legacy SSE (`GET /sse`, `POST /messages`) with mandatory Bearer token, loopback-by-default bind, Host/Origin allowlists and DNS-rebinding protection.
@@ -44,7 +49,7 @@
 
 ## Next (production-grade gates)
 
-- Broader SQL guard coverage beyond the current denylist: procedural bodies, unknown/UDF side effects, vendor-specific quoting not yet handled, and/or an optional AST parser for writable connections.
+- Optional AST/parser layer for writable connections and default-deny vendor function inventories; the current strict allowlist is lexical and opt-in.
 - npm / MCP Registry publishing once an npm publishing credential is available (the release workflow already skips npm when `NPM_TOKEN` is absent).
 - TLS termination and per-client tokens/OIDC in front of the HTTP transport for shared team deployments (the built-in HTTP server is stateless with one shared Bearer token and no TLS).
 

@@ -4,9 +4,9 @@
 
 | Version | Supported |
 |---|---|
-| 0.10.x | Yes |
-| 0.9.x | Security fixes only; upgrade to 0.10.x for HTTP transport, English i18n and statement-level cancel |
-| <= 0.8.x | No |
+| 0.11.x | Yes |
+| 0.10.x | Security fixes only; upgrade to 0.11.x for guard-boundary hardening (outermost WHERE, strict UDF allowlist, sequence mutations) |
+| <= 0.9.x | No |
 
 ## Reporting a vulnerability
 
@@ -34,6 +34,9 @@ I aim to acknowledge reports within a few days, agree on a disclosure timeline, 
 - **No default connection.** Every query/write/tool call must name a configured connection explicitly; missing names are rejected.
 - **Tiered write permissions.** Connections default to read-only; `allowWrite`, `allowDdl` and `allowDestructive` are independent opt-ins. DML/DDL require a reason, dry-run by default, WHERE enforcement on masked SQL, `maxAffected` rollback, and confirm="YES" for real commits.
 - **Statement gates are lexical, not a full SQL parser.** They reject writes/DDL/multi-statements, file I/O, row-locking clauses and a denylist of known side-effecting functions (`nextval`/`pg_sleep`/`load_extension`/ClickHouse `url()`/Oracle `UTL_*` …); Oracle `q'[...]'` alternative quoting is masked. Unknown user-defined functions, procedural bodies and vendor-specific quoting not listed in `ROADMAP.md` remain outside the lexer. Treat writable connections as powerful.
+- **WHERE is only accepted at the outermost level.** A `WHERE` inside a subquery/CTE parentheses (`UPDATE t SET v=(SELECT ... WHERE ...)`) does not satisfy the full-table write check; UPDATE/DELETE/MERGE still need a depth-0 WHERE.
+- **Read-only strict function allowlist (opt-in).** `readonlyStrict: true` (or `JMG_READONLY_STRICT=1`) requires every `db_query` function call to be a built-in read-only function or an entry in `readonlyAllowFunctions`; unknown/UDF/schema-qualified/quoted functions are rejected before execution. The dangerous-function denylist is checked first and cannot be overridden. CTE column lists are not counted as calls. This is a lexical allowlist, not a formal proof.
+- **Sequence mutation and procedural bodies.** Read-only queries reject Oracle/DM `seq.NEXTVAL` and `NEXT VALUE FOR`; `CREATE PROCEDURE`/`CREATE FUNCTION`/`DO $$...$$`/`BEGIN...END` are rejected by first-keyword/multi-statement/DDL-allowlist checks. The dangerous-function list also covers Oracle `DBMS_SQL`/`DBMS_XMLGEN`/`UTL_MAIL`, SQL Server `fn_xe_file_target_read_file`/`fn_get_audit_file`/file DMVs, PostgreSQL file/replication helpers, Hive `java_method`/`reflect`, ClickHouse external table functions, and MySQL ANSI_QUOTES quoted function names. A full AST/parser layer for writable connections is still future work.
 - **Non-transactional engines fail closed on writes.** ClickHouse / Trino / Presto / Hive cannot roll back a transaction, so `dry-run` / `maxAffected` guarantees do not exist there; `db_execute` refuses writes on those dialects and only `db_query` remains available.
 - **Statement-level cancellation.** MCP request cancellation and statement timeouts call `Statement.cancel()` in the resident JVM daemon (plus a Java watchdog for drivers that ignore `setQueryTimeout`); cancelled writes roll back. One-shot JVM aborts kill the child process.
 - **HTTP/SSE transport is authenticated by default.** `/mcp`, `/sse` and `/messages` require `Authorization: Bearer <token>` (`JMG_HTTP_TOKEN` or an owner-readable `$JMG_HOME/http-token`, 32-byte hex). The server binds loopback unless `JMG_HTTP_ALLOW_REMOTE=1`, rejects non-allowlisted Host/Origin headers, and never logs the token value. It has no built-in TLS: terminate TLS and add per-user auth at a reverse proxy for remote/shared deployment.

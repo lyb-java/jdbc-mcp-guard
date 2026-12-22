@@ -16,7 +16,7 @@ Works with any JDBC driver: **Dameng (DM8), MySQL / MariaDB / TiDB / OceanBase /
 ## 30 seconds
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.11.0/jdbc-mcp-guard-0.11.0.tgz
 # (or `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` once the package is published on npm)
 
 # 1) a write without WHERE — refused before it reaches the database
@@ -124,7 +124,7 @@ See [examples/](examples/) for more connection templates (MySQL, DM8, Oracle, cu
 |---|---|
 | From source | `git clone … && npm install` (above) |
 | Docker | `docker build -t jdbc-mcp-guard .` then `docker run -i --rm -v ~/.jdbc-mcp-guard:/data jdbc-mcp-guard` — see [docs/docker.md](docs/docker.md) |
-| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz` (available without an npm login) |
+| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.11.0/jdbc-mcp-guard-0.11.0.tgz` (available without an npm login) |
 | npm | `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` — only after the package is published to npm; the release workflow skips npm when `NPM_TOKEN` is not configured, so use the tarball above meanwhile |
 | DSH plugin | Plugins → Add plugin → paste the Release tarball URL (or, once listed, install `jdbc-mcp-guard` from the DSH market) |
 | Verify the package | `npm run test:pack` (packs, installs into a temp dir and checks the MCP handshake) |
@@ -194,7 +194,7 @@ Everything is **off by default**. Permissions live in the connection file:
 
 Guard rules (see [docs/security-model.md](docs/security-model.md)):
 
-1. `UPDATE` / `DELETE` / `MERGE` without a real `WHERE` are rejected — verification runs on **masked SQL** (block/line comments, string literals and quoted identifiers are blanked first; MySQL backslash escapes, MySQL `#` comments, PostgreSQL/SQL Server nested comments and SQL Server `[identifier]` quoting are dialect-aware).
+1. `UPDATE` / `DELETE` / `MERGE` without a real `WHERE` are rejected — verification runs on **masked SQL** (block/line comments, string literals and quoted identifiers are blanked first; MySQL backslash escapes, MySQL `#` comments, PostgreSQL/SQL Server nested comments and SQL Server `[identifier]` quoting are dialect-aware). The `WHERE` must be at the **outermost** level: a `WHERE` inside a subquery (`UPDATE t SET v=(SELECT ... WHERE ...)`) does not satisfy the check.
 2. A statement containing multiple statements is rejected.
 3. `GRANT` / `REVOKE` / `CALL` / `EXEC` and file I/O (`INTO OUTFILE`, `LOAD_FILE`, `COPY`, `pg_read_file`, …) are always rejected.
 4. DDL is never executed during dry-run; DML dry-runs are rolled back.
@@ -202,6 +202,8 @@ Guard rules (see [docs/security-model.md](docs/security-model.md)):
 6. Read-only `db_query` also rejects side-effecting / high-risk function calls (`nextval`, `setval`, `pg_sleep`, `pg_advisory_lock`, `SLEEP`, `BENCHMARK`, `GET_LOCK`, `load_extension`, `writefile`, ClickHouse `url()/file()` table functions, Oracle `UTL_*`/`DBMS_*`, H2 `CSVREAD`/`FILE_READ`, SQL Server `OPENROWSET`, …) and row-locking clauses (`FOR UPDATE`, `FOR SHARE`, `FOR NO KEY UPDATE`, `FOR KEY SHARE`, `LOCK IN SHARE MODE`, SQL Server `WITH (UPDLOCK/HOLDLOCK/TABLOCKX)`). Literals and comments containing those words are masked first and stay allowed; quoted function names (`"nextval"(...)`, `` `SLEEP`(...) ``, `[OPENROWSET](...)`) are still caught by the denylist.
 7. MCP cancellation (`notifications/cancelled` / AbortSignal) and statement timeouts cancel the actual JDBC `Statement` (`Statement.cancel()` in the resident JVM plus a Java watchdog for drivers ignoring `setQueryTimeout`; one-shot aborts kill the JVM). Cancelled writes roll back and the pooled connection stays usable.
 8. Non-transactional engines (ClickHouse / Trino / Presto / Hive) cannot roll back, so `db_execute` fails closed and refuses writes; `db_query` remains available.
+9. **Read-only strict mode** (opt-in): set `"readonlyStrict": true` in the connection JSON (or `JMG_READONLY_STRICT=1`) to require every function call on `db_query` to be in the built-in read-only allowlist or the connection's `"readonlyAllowFunctions": [...]`. Unknown/UDF/quoted/schema-qualified functions are rejected before execution; the dangerous-function denylist always runs first and cannot be overridden. CTE column lists and quoted identifier names are handled; this is still a lexical allowlist, not a formal proof.
+10. Read-only queries reject sequence mutations (`seq.NEXTVAL` on Oracle/DM, `NEXT VALUE FOR` on SQL Server/H2/etc.). `CREATE PROCEDURE` / `CREATE FUNCTION` / `DO $$...$$` / `BEGIN...END` bodies are never executable through `db_query` or `db_execute` (rejected by first-keyword/multi-statement/allowlist checks).
 
 **Defense in depth:** the first line of defense is the database account itself. Use a read-only account for read-only connections and grant DML only where you actually need it.
 
@@ -221,6 +223,8 @@ Guard rules (see [docs/security-model.md](docs/security-model.md)):
 | `driverClass` | Optional; inferred from `dialect` when omitted |
 | `driverJar` | Optional absolute path (or array) to a driver jar |
 | `allowWrite` / `allowDdl` / `allowDestructive` | Permission tiers (default `false`) |
+| `readonlyStrict` | Optional (default `false`): reject unknown/UDF function calls on `db_query`; enable with `true` or global `JMG_READONLY_STRICT=1` |
+| `readonlyAllowFunctions` | Optional array (or comma-separated string) of extra function names allowed in strict mode, e.g. `["app.safe_fn"]`; dangerous functions remain denied |
 
 #### Credential-bridge password references (optional)
 
@@ -272,7 +276,7 @@ Drivers are resolved in this order:
 
 ```bash
 npm install
-npm test        # 25 read-only guard + 95 write-guard + 31 credential-reference + 18 HTTP/SSE + 10 timeout/cancel + 19 i18n assertions, SQLite (no external database needed)
+npm test        # 30 read-only guard + 98 write-guard + 31 credential-reference + 18 HTTP/SSE + 10 timeout/cancel + 19 i18n assertions, SQLite (no external database needed)
 ```
 
 The regression suite spins up the MCP server over stdio, exercises every guard tier and cleans up after itself. It uses the prebuilt bridge jar (no JDK needed) and downloads the SQLite/H2 drivers once (`$JMG_HOME/drivers`). Rebuild the bridge with `npm run build:java` (JDK 17+) after changing the Java sources.
@@ -283,7 +287,7 @@ Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/rele
 
 ## Limitations / roadmap
 
-- The write guard is a **lexer-level** checker (comments/literals masked, statement classification) — not a full SQL parser. Do not treat it as a substitute for database-side permissions.
+- The write guard is a **lexer-level** checker (comments/literals masked, statement classification) — not a full SQL parser. Do not treat it as a substitute for database-side permissions. Strict read-only function allowlisting (`readonlyStrict`) narrows UDF risk but is opt-in and lexical; procedural bodies and new vendor functions are rejected structurally, and a full AST/parser layer for writable connections remains future work.
 - Runtime messages are bilingual (`zh` default, `JMG_LANG=en` full English); a missing future catalog entry falls back to the source text rather than hiding the error.
 - Schema tools cover ten dialect families (DM, MySQL, PostgreSQL, SQL Server, Oracle, SQLite, DB2, ClickHouse, Trino/Presto, H2); any other JDBC database can still be queried with `db_query` (`information_schema` etc.).
 - `db_indexes` covers SQLite / MySQL / PG / DM / Oracle / SQL Server / DB2 / ClickHouse; Trino and H2 expose no index metadata. `db_explain` is unavailable on DM (the JDBC driver returns no result set), and needs a manual two-step for Oracle / SQL Server / DB2. CI runs real-database jobs for MySQL, PostgreSQL, SQL Server, Oracle Free, DB2, Dameng DM8 (transactional CRUD/rollback/schema/index) and ClickHouse + Trino (read-only suites); DM/Oracle/DB2/ClickHouse/Trino still lack the local interactive coverage of SQLite/H2.

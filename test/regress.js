@@ -34,6 +34,7 @@ const CFG_PG_W = path.join(DB_DIR, TAG + "-pg-w.json");
 const CFG_MYSQL_RO = path.join(DB_DIR, TAG + "-mysql-ro.json");
 const CFG_MYSQL_W = path.join(DB_DIR, TAG + "-mysql-w.json");
 const CFG_MSSQL_W = path.join(DB_DIR, TAG + "-mssql-w.json");
+const CFG_STRICT = path.join(DB_DIR, TAG + "-strict.json");
 const ALIAS_DIALECTS = ["tidb", "oceanbase", "starrocks", "doris", "goldendb"];
 const CFG_ALIAS_WRITES = ALIAS_DIALECTS.map((a) => path.join(DB_DIR, `${TAG}-alias-w-${a}.json`));
 const DB_FILE2 = path.join(TMP, TAG + "-p2.db");
@@ -151,6 +152,7 @@ fs.writeFileSync(CFG_PG_W, JSON.stringify({ database: { dialect: "postgresql", a
 fs.writeFileSync(CFG_MYSQL_RO, JSON.stringify({ database: { dialect: "mysql", driverJar: [MISSING_DRIVER] } }));
 fs.writeFileSync(CFG_MYSQL_W, JSON.stringify({ database: { dialect: "mysql", allowWrite: true, driverJar: [MISSING_DRIVER] } }));
 fs.writeFileSync(CFG_MSSQL_W, JSON.stringify({ database: { dialect: "mssql", allowWrite: true, driverJar: [MISSING_DRIVER] } }));
+fs.writeFileSync(CFG_STRICT, JSON.stringify({ database: { dialect: "sqlite", database: DB_FILE.replace(/\\/g, "/"), readonlyStrict: true } }));
 
 // ── MCP server（stdio）───────────────────────────────────────────────────────
 const srv = spawn(process.execPath, [SERVER], { stdio: ["pipe", "pipe", "pipe"] });
@@ -380,6 +382,12 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   check("PG 双引号列名 \"where\" 不得伪造 WHERE", isErr(dqWhere) && /WHERE/.test(txt(dqWhere)), txt(dqWhere).slice(0, 140));
   const quotedSleep = await call(163, "db_query", { sql: "SELECT `SLEEP`(5)", connection: TAG + "-mysql-ro" });
   check("MySQL 反引号 `SLEEP`(5) 只读守卫拒绝", isErr(quotedSleep) && /副作用|高风险函数/.test(txt(quotedSleep)), txt(quotedSleep).slice(0, 140));
+  const strictUdf = await call(200, "db_query", { sql: "SELECT my_udf()", connection: TAG + "-strict" });
+  check("只读严格模式拒绝未知 UDF（连接配置生效）", isErr(strictUdf) && /严格模式|白名单/.test(txt(strictUdf)), txt(strictUdf).slice(0, 140));
+  const strictBuiltin = await call(201, "db_query", { sql: "SELECT abs(-1) AS v", connection: TAG + "-strict" });
+  check("只读严格模式放行内置函数", !isErr(strictBuiltin) && /\b1\b/.test(txt(strictBuiltin)), txt(strictBuiltin).slice(0, 140));
+  const nestedWhere = await call(202, "db_execute", { sql: "UPDATE t1 SET v = (SELECT max(v) FROM t1 WHERE id = 1)", connection: TAG + "-w", reason: "回归：子查询 WHERE 不得放行全表更新" });
+  check("子查询 WHERE 不得放行全表 UPDATE", isErr(nestedWhere) && /WHERE/.test(txt(nestedWhere)), txt(nestedWhere).slice(0, 140));
   const litWhere = await call(61, "db_execute", { sql: "UPDATE t1 SET name = 'where'", connection: TAG + "-w", reason: "回归：字面量 where 不得绕过 WHERE 检查" });
   check("字面量 'where' 不得绕过全表检查", isErr(litWhere) && /WHERE/.test(txt(litWhere)), txt(litWhere).slice(0, 140));
   // 纯函数单测：MySQL 反斜杠转义不得让字符串提前闭合（否则 \' 之后的 WHERE 会被当成真语法）
@@ -494,7 +502,7 @@ function cleanup() {
     if (DRIVERS_BACKUP !== null) fs.writeFileSync(CFG_DRIVERS, DRIVERS_BACKUP);
     else fs.unlinkSync(CFG_DRIVERS);
   } catch { /* 已不存在或不可还原 */ }
-  for (const f of [CFG, CFG_W, CFG_H2, CFG_BAD, CFG_P2, CFG_ALIAS, CFG_PG_W, CFG_MYSQL_RO, CFG_MYSQL_W, CFG_MSSQL_W, ...CFG_ALIAS_WRITES, DB_FILE, DB_FILE2, path.join(TMP, TAG + "-blocker")]) {
+  for (const f of [CFG, CFG_W, CFG_H2, CFG_BAD, CFG_P2, CFG_ALIAS, CFG_PG_W, CFG_MYSQL_RO, CFG_MYSQL_W, CFG_MSSQL_W, CFG_STRICT, ...CFG_ALIAS_WRITES, DB_FILE, DB_FILE2, path.join(TMP, TAG + "-blocker")]) {
     try { fs.unlinkSync(f); } catch { /* */ }
   }
 }

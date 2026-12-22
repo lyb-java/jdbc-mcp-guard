@@ -58,11 +58,76 @@ const FILE_IO = /\b(load_file|outfile|dumpfile|lo_import|lo_export|pg_read_file|
  * 不拦同名列或字符串字面量。
  */
 const READONLY_DANGEROUS_FUNCS =
-  /\b(?:nextval|setval|set_config|pg_sleep|pg_sleep_for|pg_sleep_until|pg_advisory_lock|pg_advisory_lock_shared|pg_advisory_xact_lock|pg_advisory_xact_lock_shared|pg_try_advisory_lock|pg_try_advisory_xact_lock|pg_advisory_unlock|pg_advisory_unlock_all|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_start_backup|pg_stop_backup|pg_create_restore_point|pg_logical_emit_message|pg_notify|dblink|dblink_exec|dblink_connect|dblink_connect_u|dblink_disconnect|lo_import|lo_export|lo_unlink|lo_create|lo_put|lo_from_bytea|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir|pg_stat_file|sleep|benchmark|get_lock|release_lock|release_all_locks|master_pos_wait|sys_exec|sys_eval|xp_cmdshell|openrowset|openquery|opendatasource|load_extension|writefile|readfile|csvread|csvwrite|file_read|file_write|link_schema|runscript|url|file|s3|remote|remoteSecure|hdfs|jdbc|odbc|azureBlobStorage|executable|utl_http|utl_https|utl_file|utl_tcp|utl_smtp|utl_inaddr|dbms_java|dbms_scheduler|dbms_pipe|dbms_lock|dbms_file_transfer|dbms_lob|dbms_aq)\s*\(/i;
+  /\b(?:nextval|setval|set_config|pg_sleep|pg_sleep_for|pg_sleep_until|pg_advisory_lock|pg_advisory_lock_shared|pg_advisory_xact_lock|pg_advisory_xact_lock_shared|pg_try_advisory_lock|pg_try_advisory_xact_lock|pg_advisory_unlock|pg_advisory_unlock_all|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_start_backup|pg_stop_backup|pg_create_restore_point|pg_logical_emit_message|pg_notify|dblink|dblink_exec|dblink_connect|dblink_connect_u|dblink_disconnect|lo_import|lo_export|lo_unlink|lo_create|lo_put|lo_from_bytea|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir|pg_ls_logdir|pg_ls_waldir|pg_ls_tmpdir|pg_ls_archive_statusdir|pg_logdir_ls|pg_create_physical_replication_slot|pg_create_logical_replication_slot|pg_drop_replication_slot|pg_promote|pg_backup_start|pg_backup_stop|pg_stat_file|sleep|benchmark|get_lock|release_lock|release_all_locks|master_pos_wait|sys_exec|sys_eval|fn_xe_file_target_read_file|fn_trace_gettable|fn_get_audit_file|fn_dump_dblog|dm_os_enumerate_filesystem|dm_os_file_exists|dm_os_directory_exists|java_method|reflect|xp_cmdshell|openrowset|openquery|opendatasource|load_extension|writefile|readfile|csvread|csvwrite|file_read|file_write|link_schema|runscript|url|file|s3|remote|remoteSecure|hdfs|jdbc|odbc|azureBlobStorage|azureBlobStorageCluster|s3Cluster|gcs|oss|cos|mysql|postgresql|mongodb|redis|deltaLake|iceberg|hudi|external|input|executable|utl_http|utl_https|utl_file|utl_tcp|utl_smtp|utl_mail|utl_inaddr|dbms_java|dbms_scheduler|dbms_pipe|dbms_lock|dbms_file_transfer|dbms_lob|dbms_aq|dbms_sql|dbms_xmlgen|dbms_xdb|dbms_job|dbms_stats|dbms_advisor|dbms_session|dbms_application_info)\s*\(/i;
 
 /** Oracle 包调用形如 pkg.function(...)（点号隔开）；单名函数规则匹配不到，单独拦。 */
 const READONLY_DANGEROUS_PACKAGES =
-  /\b(?:utl_http|utl_https|utl_file|utl_tcp|utl_smtp|utl_inaddr|dbms_java|dbms_scheduler|dbms_pipe|dbms_lock|dbms_file_transfer|dbms_lob|dbms_aq)(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_$]*)?\s*\(/i;
+  /\b(?:utl_http|utl_https|utl_file|utl_tcp|utl_smtp|utl_mail|utl_inaddr|dbms_java|dbms_scheduler|dbms_pipe|dbms_lock|dbms_file_transfer|dbms_lob|dbms_aq|dbms_sql|dbms_xmlgen|dbms_xdb|dbms_job|dbms_stats|dbms_advisor|dbms_session|dbms_application_info)(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_$]*)?\s*\(/i;
+
+/** 会递增序列状态的写法：序列伪列 .NEXTVAL（Oracle/DM）与 NEXT VALUE FOR（SQL Server/H2 等）。 */
+const READONLY_SEQUENCE_MUTATION = /\bnext\s+value\s+for\b/i;
+const READONLY_ORACLE_NEXTVAL = /\.\s*nextval\b/i;
+
+/**
+ * 只读严格模式（连接配置 readonlyStrict:true，或 JMG_READONLY_STRICT=1）的默认内置函数白名单。
+ * 只收录常见的无副作用读函数；未知/自定义 UDF、SCHEMA 限定的用户函数、带副作用的内置函数仍需
+ * 依赖上面的黑名单或显式 readonlyAllowFunctions。白名单不是证明，但能挡住未列出的 UDF 调用。
+ */
+const READONLY_BUILTIN_FUNCTIONS = new Set([
+  "count","sum","avg","min","max","coalesce","nullif","greatest","least","any_value","ifnull","isnull","if","iif","choose","nvl","nvl2",
+  "row_number","rank","dense_rank","ntile","lag","lead","first_value","last_value","nth_value","percent_rank","cume_dist","percentile_cont","percentile_disc",
+  "array_agg","string_agg","listagg","group_concat","json_agg","jsonb_agg","json_object_agg","jsonb_object_agg","json_arrayagg","json_objectagg","xmlagg",
+  "stddev","stddev_pop","stddev_samp","variance","var_pop","var_samp","median","mode","bit_and","bit_or","bit_xor","bool_and","bool_or","every",
+  "lower","upper","length","len","char_length","character_length","octet_length","substr","substring","trim","ltrim","rtrim","btrim","concat","concat_ws","replace","translate","instr","locate","position","left","right","reverse","repeat","lpad","rpad","space","ascii","char","chr","unistr","initcap","format","overlay","regexp_replace","regexp_match","regexp_matches","regexp_like","regexp_substr","regexp_instr","regexp_count","regexp_split_to_table","regexp_split_to_array","split_part","split","string_to_array","array_to_string","encode","decode","md5","sha1","sha","sha2","sha256","hex","unhex","to_hex","quote_ident","quote_literal","quote_nullable","strpos",
+  "abs","ceil","ceiling","floor","round","trunc","mod","power","pow","sqrt","cbrt","exp","ln","log","log10","log2","sign","sin","cos","tan","cot","asin","acos","atan","atan2","degrees","radians","pi","random","rand","width_bucket","div","approx_distinct",
+  "now","curdate","curtime","current_date","current_time","current_timestamp","local_time","local_timestamp","getdate","sysdate","systimestamp","dateadd","datediff","date_diff","date_add","datepart","datename","date_trunc","date_part","extract","age","to_char","to_date","to_number","to_timestamp","str_to_date","date_format","from_unixtime","to_unixtime","unix_timestamp","convert_tz","timestampdiff","timestampadd","add_months","months_between","last_day","next_day","format_datetime","parse_datetime","date_parse","date_format",
+  "cast","convert","try_cast","try_convert","treat","typeof","pg_typeof","database","current_database","current_catalog","current_schema","current_schemas","current_user","session_user","user","system_user","version","current_setting","current_role",
+  "json_extract_path","json_extract_path_text","jsonb_extract_path","jsonb_extract_path_text","json_extract","json_extract_scalar","json_build_object","jsonb_build_object","json_build_array","jsonb_build_array","json_object","json_array","json_array_length","jsonb_array_length","json_typeof","jsonb_typeof","json_each","json_each_text","jsonb_each","jsonb_each_text","json_to_record","jsonb_to_record","json_populate_record","jsonb_populate_record","jsonb_set","json_strip_nulls","jsonb_strip_nulls","jsonb_pretty","row_to_json","to_json","to_jsonb","json_value","json_query",
+  "unnest","generate_series","generate_subscripts","array_length","array_upper","array_lower","array_position","array_remove","array_dims","array_ndims","cardinality","array_fill","element_at","slice","flatten","transform","zip","sequence","array_join","array_contains","jsonb_array_elements","jsonb_array_elements_text","json_array_elements","json_array_elements_text","jsonb_object_keys","json_object_keys",
+]);
+
+/** SQL 关键字/语法词后跟 `(` 不是函数调用，严格模式扫描时跳过。 */
+const SQL_NON_FUNCTION_WORDS = new Set([
+  "in","exists","values","select","from","where","and","or","not","case","when","then","else","end","as","on","using","join","inner","outer","full","cross","natural","group","order","by","having","limit","offset","union","all","distinct","intersect","except","over","partition","rows","range","window","filter","within","at","is","null","true","false","table","any","some","key","set","with","recursive","insert","update","delete","merge","into","lateral",
+]);
+const SYSTEM_SCHEMAS = new Set(["pg_catalog","information_schema","sys","mysql","performance_schema","sysibm","system"]);
+
+/** 从保留标识符名字的掩码 SQL 里提取函数调用（含 schema 前缀）；CTE 列清单不是函数调用。 */
+function extractFunctionCalls(fnBody) {
+  const text = String(fnBody || "");
+  const cteNames = new Set();
+  for (const m of text.matchAll(/(?:\bwith\s+(?:recursive\s+)?|,\s*)([A-Za-z_][\w$]*)\s*(?:\([^)]*\))?\s+as\s*\(/gi)) {
+    cteNames.add(m[1].toLowerCase());
+  }
+  const calls = [];
+  const re = /(?<![A-Za-z0-9_$])((?:[A-Za-z_][\w$]*\s*\.\s*)*)([A-Za-z_][\w$]*)\s*\(/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const schema = String(m[1] || "").replace(/\s+/g, "").replace(/\.+$/, "").toLowerCase();
+    const name = m[2].toLowerCase();
+    if (!schema && SQL_NON_FUNCTION_WORDS.has(name)) continue;
+    if (!schema && cteNames.has(name)) continue;
+    calls.push({ schema, name, full: schema ? schema + "." + name : name });
+  }
+  return calls;
+}
+
+function unknownReadonlyFunctions(fnBody, extraAllow = []) {
+  const extra = new Set((Array.isArray(extraAllow) ? extraAllow : [])
+    .map((x) => String(x || "").trim().toLowerCase().replace(/\s+/g, ""))
+    .filter(Boolean));
+  const unknown = [];
+  for (const call of extractFunctionCalls(fnBody)) {
+    if (extra.has(call.full) || extra.has(call.name) && (!call.schema || SYSTEM_SCHEMAS.has(call.schema))) continue;
+    if (!call.schema) {
+      if (READONLY_BUILTIN_FUNCTIONS.has(call.name) || extra.has(call.name)) continue;
+    } else if (SYSTEM_SCHEMAS.has(call.schema) && (READONLY_BUILTIN_FUNCTIONS.has(call.name) || extra.has(call.name))) {
+      continue;
+    }
+    unknown.push(call.full);
+  }
+  return Array.from(new Set(unknown));
+}
 
 /**
  * 只读守卫禁止的加锁子句：SELECT ... FOR UPDATE/SHARE（含 PG 的 FOR NO KEY UPDATE / FOR KEY SHARE）、
@@ -269,6 +334,35 @@ function maskLiterals(sql, opts = {}) {
       }
       continue;
     }
+    // 2c) MySQL 默认把 "..." 当字符串，但 ANSI_QUOTES 模式下它是引用标识符：
+    //     仅当双引号后面紧跟 `(`（函数调用形态）时，在函数扫描里保留名字，
+    //     这样 `SELECT "SLEEP"(5)` 会被黑名单/严格白名单看到，而 `SELECT "sleep(" AS x`
+    //     这种普通字符串不会误判。
+    if (ch === '"' && keepIdentifiers && !doubleQuotesKeep) {
+      let j = i + 1;
+      while (j < src.length) {
+        if (src[j] === '"') {
+          if (src[j + 1] === '"') { j += 2; continue; }
+          j++;
+          break;
+        }
+        if (backslashEscapes && src[j] === "\\") { j += 2; continue; }
+        j++;
+      }
+      let k = j;
+      while (k < src.length && /\s/.test(src[k])) k++;
+      if (src[k] === "(") {
+        let p = i + 1;
+        const end = j - 1;
+        while (p < end) {
+          if (src[p] === '"' && src[p + 1] === '"') { out += '"'; p += 2; continue; }
+          out += src[p];
+          p++;
+        }
+        i = j;
+        continue;
+      }
+    }
     // 3) 字符串字面量 '...' / "..."：内容抹空白，引号保留；'' / "" 是转义
     if (ch === "'" || ch === '"') {
       // PostgreSQL 标准 '...' 不转义反斜杠，但 E'...' 与 Unicode 转义串 U&'...' 支持；按每个字面量决定。
@@ -305,6 +399,25 @@ function maskLiterals(sql, opts = {}) {
 }
 
 /** 只做分类，不校验权限（供预演/展示用）*/
+/**
+ * 只接受最外层（括号深度 0）的 WHERE。`UPDATE t SET v=(SELECT ... WHERE ...)`
+ * 里的 WHERE 属于子查询，不能证明外层 UPDATE 不是全表更新。
+ */
+function hasTopLevelWhere(masked) {
+  const s = String(masked || "");
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "(") { depth++; continue; }
+    if (ch === ")") { depth = Math.max(0, depth - 1); continue; }
+    if (depth === 0 && (ch === "w" || ch === "W")) {
+      const prev = i > 0 ? s[i - 1] : "";
+      if ((!prev || !/[A-Za-z0-9_$]/.test(prev)) && /^where\b/i.test(s.slice(i))) return true;
+    }
+  }
+  return false;
+}
+
 function classifyStatement(sql, opts = {}) {
   const body = maskLiterals(sql, opts).replace(/;\s*$/, "");
   if (DDL_DESTRUCTIVE.some((re) => re.test(body))) return "destructive";
@@ -369,8 +482,8 @@ function assertWriteSafe(sql, perms = {}) {
     if (!perms.allowWrite) {
       throw new Error(M("写守卫拒绝：连接 \"{0}\" 未开启写权限（allowWrite）。", [perms.connName || "?"]));
     }
-    // 只看掩码：'where' 字面量 / # 注释里的 WHERE 都不再算数
-    if (["update", "delete", "merge"].includes(first) && !/\bwhere\b/i.test(masked)) {
+    // 只看掩码且必须是最外层 WHERE：'where' 字面量 / 注释 / 子查询里的 WHERE 都不算数
+    if (["update", "delete", "merge"].includes(first) && !hasTopLevelWhere(masked)) {
       throw new Error(M("写守卫拒绝：{0} 必须带 WHERE 条件（禁止全表操作）。", [first.toUpperCase()]));
     }
     return { kind: "dml", first, body, masked };
@@ -390,5 +503,11 @@ module.exports = {
   DML_KEYWORDS,
   READONLY_DANGEROUS_FUNCS,
   READONLY_DANGEROUS_PACKAGES,
+  READONLY_SEQUENCE_MUTATION,
+  READONLY_ORACLE_NEXTVAL,
   READONLY_ROW_LOCKING,
+  READONLY_BUILTIN_FUNCTIONS,
+  extractFunctionCalls,
+  unknownReadonlyFunctions,
+  hasTopLevelWhere,
 };

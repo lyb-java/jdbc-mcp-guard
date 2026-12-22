@@ -1,6 +1,6 @@
 {
   "name": "jdbc-mcp-guard",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "MCP gateway for any JDBC database: read-only queries, tiered writes (DML / DDL / destructive), full audit, optional dsh-credential-bridge password references, and a DSH plugin bundle. Works with DM, MySQL, PostgreSQL, Oracle, SQL Server, Kingbase, openGauss, OceanBase, ClickHouse, DB2 and any JDBC driver.",
   "mcpName": "io.github.lyb-java/jdbc-mcp-guard",
   "license": "MIT",

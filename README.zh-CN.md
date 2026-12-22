@@ -15,7 +15,7 @@
 
 ```bash
 # 未发布到 npm 前，先用 GitHub Release 的预构建包（或从源码 npm link）
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.11.0/jdbc-mcp-guard-0.11.0.tgz
 # 发布到 npm 后可直接：npm i -g jdbc-mcp-guard  或  npx jdbc-mcp-guard
 
 # 1) 不带 WHERE 的写：在碰到数据库之前就被拒绝
@@ -38,7 +38,8 @@ CLI、MCP 工具和 `--confirm` 走同一份守卫（`write-guard.js`）与同�
 ## 核心能力
 
 - **四级权限**（连接级开关，默认全关）：只读 → `allowWrite`(DML) → `allowDdl`(DDL) → `allowDestructive`(DROP/TRUNCATE/DROP COLUMN)
-- **WHERE 强制**：UPDATE/DELETE/MERGE 必须带真 WHERE；判定跑在**掩码 SQL** 上（注释、字符串字面量先抹空，MySQL 反斜杠转义按方言处理）
+- **WHERE 强制**：UPDATE/DELETE/MERGE 必须带最外层真 WHERE（子查询里的 WHERE 不算）；判定跑在**掩码 SQL** 上（注释、字符串字面量先抹空，MySQL 反斜杠转义按方言处理）
+- **只读严格模式**（可选）：连接配置 `readonlyStrict: true`（或 `JMG_READONLY_STRICT=1`）+ `readonlyAllowFunctions`；`db_query` 的函数调用必须在内置只读函数白名单或显式白名单中，未知 UDF/引用函数/schema 用户函数在执行前拒绝；危险函数黑名单永远优先
 - **两段式写入**：DML 默认“执行后回滚”报影响行数，`confirm:"YES"` 才提交；DDL 预演只做静态校验、绝不执行
 - **行数闸门**：影响行数超过 `maxAffected`（默认 1000）自动回滚
 - **审计**：`$JMG_HOME/audit.jsonl`，**被拒/预演/失败**都记；按大小轮转
@@ -52,7 +53,7 @@ CLI、MCP 工具和 `--confirm` 走同一份守卫（`write-guard.js`）与同�
 安装方式：从源码 `git clone` 后 `npm install`；或直接安装 GitHub Release 的预构建包：
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.10.0/jdbc-mcp-guard-0.10.0.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.11.0/jdbc-mcp-guard-0.11.0.tgz
 ```
 
 `npm i -g jdbc-mcp-guard` 需要 npm 上已有发布版；本仓库 release 工作流在未配置 `NPM_TOKEN` 时会跳过 npm 发布，所以在此之前请用上面的 Release tarball 或源码安装。
@@ -150,6 +151,8 @@ JMG_HOME=~/.jdbc-mcp-guard JMG_HTTP_TOKEN="$(openssl rand -hex 32)" \
 4. 第四条是审计（含被拒写）；
 5. MCP 取消（`notifications/cancelled` / AbortSignal）与语句超时会真正取消 JDBC `Statement`（常驻 JVM 调用 `Statement.cancel()`，Java 侧另有看门狗兜底忽略 `setQueryTimeout` 的驱动；一次性 JVM 中止直接杀进程）；被取消的写会回滚，连接池仍可继续使用；
 6. 非事务引擎（ClickHouse / Trino / Presto / Hive）无法回滚，`db_execute` 对这些方言直接拒绝写入（fail-closed），`db_query` 仍可用。
+7. 只读严格模式：`readonlyStrict: true`（或环境变量 `JMG_READONLY_STRICT=1`）启用只读函数白名单（内置只读函数 + 连接配置 `readonlyAllowFunctions` 追加）；未知 UDF、引用函数名、schema 限定的用户函数会被拒绝，危险函数黑名单先于白名单判定且不可被覆盖；CTE 列清单不会被误判为函数调用。该模式是可选词法白名单，不是形式化证明；
+8. 只读查询拒绝序列递增（Oracle/达梦 `seq.NEXTVAL`、SQL Server/H2 等 `NEXT VALUE FOR`）；`CREATE PROCEDURE` / `CREATE FUNCTION` / `DO $$...$$` / `BEGIN...END` 过程体无法通过 `db_query` 或 `db_execute` 执行（按首关键字/多语句/允许列表拒绝）。
 
 细节与已知边界见 [docs/security-model.md](docs/security-model.md)。**守卫是词法级检查，不替代数据库权限。**
 
@@ -163,6 +166,7 @@ JMG_HOME=~/.jdbc-mcp-guard JMG_HTTP_TOKEN="$(openssl rand -hex 32)" \
 | `JMG_MAX_DAEMONS` | 4 | 常驻 JVM 上限 |
 | `JMG_SCHEMA_TTL_MS` | 10 分钟 | schema 缓存 TTL |
 | `JMG_MAX_OUTPUT_BYTES` | 67108864（64 MiB） | Java 桥 stdout 输出上限；超过即报错终止，绝不静默截断 |
+| `JMG_READONLY_STRICT` | 未设置 | 设为 `1` 时对所有连接强制只读函数严格白名单（等价于每个连接 `readonlyStrict: true`） |
 | `JMG_LANG` | `zh` | 运行时消息语言：`zh`（默认）或 `en`（完整英文目录） |
 | `JMG_TRANSPORT` | `stdio` | `stdio` 或 `http`（等价 `--transport http` / `--http`） |
 | `JMG_HTTP_HOST` / `JMG_HTTP_PORT` | `127.0.0.1` / `8787` | HTTP 绑定地址/端口；非回环地址需 `JMG_HTTP_ALLOW_REMOTE=1` |
@@ -174,14 +178,14 @@ JMG_HOME=~/.jdbc-mcp-guard JMG_HTTP_TOKEN="$(openssl rand -hex 32)" \
 
 ```bash
 npm install
-npm test    # 25 项只读守卫 + 95 项写守卫 + 31 项凭证引用 + 18 项 HTTP/SSE + 10 项取消/超时 + 19 项 i18n 断言，SQLite，不需要外部数据库
+npm test    # 30 项只读守卫 + 98 项写守卫 + 31 项凭证引用 + 18 项 HTTP/SSE + 10 项取消/超时 + 19 项 i18n 断言，SQLite，不需要外部数据库
 ```
 
 ## 限制
 
 - `db_explain`：达梦 JDBC 下 EXPLAIN 不返回结果集，Oracle/SQL Server/DB2 需两步；请用数据库自带工具查看。
 
-- 词法级守卫，不做完整 SQL 解析；不要拿它替代数据库权限；
+- 词法级守卫，不做完整 SQL 解析；不要拿它替代数据库权限；`readonlyStrict` 能按函数白名单挡住未知 UDF（可选、仍为词法级），过程体按首关键字/多语句拒绝，完整 AST/解析器层仍是后续工作；
 - 运行时消息支持中英双语（默认 `zh`，`JMG_LANG=en` 全量英文；目录缺条目时回退原文，不会吞错）；
 - schema 工具覆盖十族方言，其他方言用 `db_query` 查元数据；
 - CI 真库矩阵：MySQL / PostgreSQL / SQL Server / Oracle Free / DB2 / 达梦 DM8（事务 CRUD、回滚、schema/index/explain 限制），以及 ClickHouse / Trino（只读套件、非事务写拒绝）；DM/Oracle/DB2/ClickHouse/Trino 仍缺少本机 SQLite/H2 级别的交互覆盖；

@@ -36,7 +36,18 @@ const http = require("http");
 const crypto = require("crypto");
 const { tryDaemonQuery, tryDaemonWrite, poolStats } = require("./daemon-path.js");
 const { buildSchemaSql, buildSearchSql, cacheGet, cacheSet, cacheClear, keyOf } = require("./schema-cache.js");
-const { assertWriteSafe, classifyStatement, maskLiterals, FILE_IO, READONLY_DANGEROUS_FUNCS, READONLY_DANGEROUS_PACKAGES, READONLY_ROW_LOCKING } = require("./write-guard.js");
+const {
+  assertWriteSafe,
+  classifyStatement,
+  maskLiterals,
+  FILE_IO,
+  READONLY_DANGEROUS_FUNCS,
+  READONLY_DANGEROUS_PACKAGES,
+  READONLY_ROW_LOCKING,
+  READONLY_SEQUENCE_MUTATION,
+  READONLY_ORACLE_NEXTVAL,
+  unknownReadonlyFunctions,
+} = require("./write-guard.js");
 const { bridgeJarPath } = require("./java-bridge.js");
 const { buildIndexSql } = require("./index-meta.js");
 const { buildExplainSql } = require("./explain.js");
@@ -501,7 +512,7 @@ function auditNote() {
 }
 
 // ── 只读守卫 ─────────────────────────────────────────────────────────────────
-function assertReadOnly(sql, dialect) {
+function assertReadOnly(sql, dialect, policy = {}) {
   // P0-1：判定一律用掩码 body —— 注释/字符串字面量里的关键字不再影响只读判定，
   // 同时修掉「值里含分号被当多语句」「WHERE remark='update' 被误杀」。
   const maskOpts = {
@@ -550,6 +561,15 @@ function assertReadOnly(sql, dialect) {
       M("只读守卫拒绝执行：语句调用了有副作用/高风险函数（如 nextval / setval / pg_sleep / load_extension / url() / dbms_* 等），只读查询不允许。")
     );
   }
+  const d = String(dialect || "").trim().toLowerCase();
+  if (
+    READONLY_SEQUENCE_MUTATION.test(fnBody) ||
+    ((d === "oracle" || d === "dm" || d === "dameng") && READONLY_ORACLE_NEXTVAL.test(fnBody))
+  ) {
+    throw new Error(
+      M("只读守卫拒绝执行：检测到序列递增（NEXTVAL / NEXT VALUE FOR），只读查询不允许改序列状态。")
+    );
+  }
   // PostgreSQL / SQL Server 的 SELECT ... INTO 会建表并写入；MySQL 的 INTO @var 也会改会话状态。
   if (/\binto\b/i.test(body)) {
     throw new Error(M("只读守卫拒绝执行：检测到 SELECT ... INTO（会建表/写文件或改写会话变量），不属于只读查询。"));
@@ -557,6 +577,14 @@ function assertReadOnly(sql, dialect) {
   // 多语句检测：在掩码 body 上做，字面量里的分号不再误判
   if (/;\s*\S/.test(body)) {
     throw new Error(M("只读守卫拒绝执行：检测到多语句（分号后仍有内容），请拆成单条查询。"));
+  }
+  if (policy && policy.strict === true) {
+    const unknown = unknownReadonlyFunctions(fnBody, policy.allowFunctions || []);
+    if (unknown.length) {
+      throw new Error(
+        M("只读严格模式拒绝执行：函数 \"{0}\" 不在只读白名单中。请把可信函数加入连接配置的 readonlyAllowFunctions（或关闭 readonlyStrict）；危险函数黑名单永远优先。", [unknown[0]])
+      );
+    }
   }
 }
 
@@ -611,6 +639,16 @@ function readConnectionMeta(file) {
     // 写权限分级：DML / DDL / 破坏性，默认全关（生产库不要开 DDL/破坏性）
     allowDdl: db.allowDdl === true || String(db.allowDdl).toLowerCase() === "true",
     allowDestructive: db.allowDestructive === true || String(db.allowDestructive).toLowerCase() === "true",
+    // 只读严格模式：未在内置/显式白名单内的函数调用（UDF、schema 函数等）一律拒绝
+    readonlyStrict:
+      process.env.JMG_READONLY_STRICT === "1" ||
+      db.readonlyStrict === true ||
+      String(db.readonlyStrict).toLowerCase() === "true",
+    readonlyAllowFunctions: Array.isArray(db.readonlyAllowFunctions)
+      ? db.readonlyAllowFunctions.map((x) => String(x).trim()).filter(Boolean)
+      : typeof db.readonlyAllowFunctions === "string"
+        ? db.readonlyAllowFunctions.split(",").map((x) => x.trim()).filter(Boolean)
+        : [],
   };
 }
 
@@ -838,11 +876,12 @@ async function runQuery({ sql, sqls, connection, format, maxRows, timeout, signa
   // 批量模式：一次 JVM + 一次建连执行多条只读 SQL（每条独立守卫，单条失败不影响其它条）
   const batch = Array.isArray(sqls) && sqls.length ? sqls.map(String).filter((x) => x.trim()) : null;
   const conn = resolveConnection(connection);
+  const readonlyPolicy = { strict: conn.readonlyStrict === true, allowFunctions: conn.readonlyAllowFunctions || [] };
   // 只读守卫按方言决定反斜杠转义语义（MySQL 族支持 \'）；连接解析提前到守卫之前，只为拿 dialect
-  if (sql && !batch) assertReadOnly(sql, conn.dialect);
+  if (sql && !batch) assertReadOnly(sql, conn.dialect, readonlyPolicy);
   if (batch) {
     if (batch.length > 20) throw new Error(M("批量上限 20 条；更多请分批调用。"));
-    for (const one of batch) assertReadOnly(one, conn.dialect);
+    for (const one of batch) assertReadOnly(one, conn.dialect, readonlyPolicy);
   }
   const settings = driverSettings();
   const driver = await resolveDriver(conn, settings, true);
@@ -1263,7 +1302,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     try {
       const conn = resolveConnection(args.connection);
       // 内层语句先过只读守卫：防止 EXPLAIN 包住 DML/DDL，也挡住多语句
-      assertReadOnly(String(args.sql), conn.dialect);
+      assertReadOnly(String(args.sql), conn.dialect, { strict: conn.readonlyStrict === true, allowFunctions: conn.readonlyAllowFunctions || [] });
       const spec = buildExplainSql(conn.dialect, args.sql);
       if (spec.error) return { isError: true, content: [{ type: "text", text: spec.error }] };
       const res = await runQuery({

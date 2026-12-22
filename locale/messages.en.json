@@ -251,5 +251,7 @@
   "，⚠无密码": ", ⚠no password",
   "，密码来源={0}": ", password source={0}",
   "；一次性进程：": "; one-shot process: ",
-  "  jdbc-mcp-guard --http --port 8787     以 HTTP/SSE 传输启动（Bearer token 来自 JMG_HTTP_TOKEN 或 $JMG_HOME/http-token）": "  jdbc-mcp-guard --http --port 8787     Start HTTP/SSE transport (Bearer token from JMG_HTTP_TOKEN or $JMG_HOME/http-token)"
+  "  jdbc-mcp-guard --http --port 8787     以 HTTP/SSE 传输启动（Bearer token 来自 JMG_HTTP_TOKEN 或 $JMG_HOME/http-token）": "  jdbc-mcp-guard --http --port 8787     Start HTTP/SSE transport (Bearer token from JMG_HTTP_TOKEN or $JMG_HOME/http-token)",
+  "只读守卫拒绝执行：检测到序列递增（NEXTVAL / NEXT VALUE FOR），只读查询不允许改序列状态。": "Read-only guard rejected: sequence mutation detected (NEXTVAL / NEXT VALUE FOR); read-only queries may not change sequence state.",
+  "只读严格模式拒绝执行：函数 \"{0}\" 不在只读白名单中。请把可信函数加入连接配置的 readonlyAllowFunctions（或关闭 readonlyStrict）；危险函数黑名单永远优先。": "Read-only strict mode rejected the query: function \"{0}\" is not in the read-only allowlist. Add trusted functions to readonlyAllowFunctions in the connection config (or turn off readonlyStrict); the dangerous-function denylist always takes precedence."
 }

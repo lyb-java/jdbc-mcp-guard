@@ -199,6 +199,46 @@ check("MySQL # 注释里的 WHERE 不能伪造条件", () => {
   assert.doesNotThrow(() => assertWriteSafe("UPDATE t SET x = 1 WHERE (1 # 0) = 1", { allowWrite: true, connName: "pg-w" }));
 });
 
+console.log("== 守卫边界：WHERE 层级 / UDF 白名单 / 序列 / 过程体 ==");
+check("写守卫：只有最外层 WHERE 才能放行 UPDATE/DELETE（子查询 WHERE 不算）", () => {
+  const opts = { allowWrite: true, connName: "pg-w" };
+  assert.throws(() => assertWriteSafe("UPDATE t SET v = (SELECT max(v) FROM u WHERE id = 1)", opts), /必须带 WHERE/);
+  assert.throws(() => assertWriteSafe("DELETE FROM t USING (SELECT id FROM u WHERE x = 1) s", opts), /必须带 WHERE/);
+  assert.doesNotThrow(() => assertWriteSafe("UPDATE t SET v = (SELECT max(v) FROM u) WHERE id = 1", opts));
+  assert.doesNotThrow(() => assertWriteSafe("UPDATE t SET v = 1 WHERE id IN (SELECT id FROM u WHERE x = 1)", opts));
+});
+check("只读严格模式：未知 UDF / schema 用户函数被拒，内置函数 / 白名单 / CTE 放行", () => {
+  const strict = { strict: true };
+  assert.throws(() => assertReadOnly("SELECT my_udf(1)", "postgresql", strict), /严格模式|白名单/);
+  assert.throws(() => assertReadOnly('SELECT "evil_fn"(1)', "postgresql", strict), /严格模式|白名单/);
+  assert.throws(() => assertReadOnly("SELECT app.secret_fn(1)", "postgresql", { strict: true, allowFunctions: ["secret_fn"] }), /严格模式|白名单/);
+  assert.throws(() => assertReadOnly("SELECT nextval('s')", "postgresql", { strict: true, allowFunctions: ["nextval"] }), /副作用|高风险函数/);
+  assert.doesNotThrow(() => assertReadOnly("SELECT count(*), lower(name), coalesce(name, 'x') FROM t", "postgresql", strict));
+  assert.doesNotThrow(() => assertReadOnly("WITH x(a) AS (SELECT count(*) FROM t) SELECT * FROM x", "postgresql", strict));
+  assert.doesNotThrow(() => assertReadOnly("SELECT app.safe_fn(1)", "postgresql", { strict: true, allowFunctions: ["app.safe_fn"] }));
+  assert.doesNotThrow(() => assertReadOnly("SELECT pg_catalog.count(*) FROM t", "postgresql", strict));
+});
+check("只读守卫：序列递增伪列 / NEXT VALUE FOR 被拒（不误杀 PG 同名列）", () => {
+  assert.match(blocked("SELECT seq.NEXTVAL FROM dual", "oracle"), /序列/);
+  assert.match(blocked("SELECT NEXT VALUE FOR s FROM t", "mssql"), /序列/);
+  allowed("SELECT t.nextval FROM t", "postgresql");
+});
+check("存储过程/函数定义体不会被只读或允许 DDL 的写路径执行", () => {
+  assert.throws(() => assertReadOnly("CREATE PROCEDURE p() BEGIN DELETE FROM t; END", "mysql"), /只读守卫|开头/);
+  assert.throws(() => assertReadOnly("DO $$ BEGIN DELETE FROM t; END $$", "postgresql"), /只读守卫|开头/);
+  assert.throws(() => assertWriteSafe("CREATE PROCEDURE p() BEGIN DELETE FROM t; END", { allowWrite: true, allowDdl: true, connName: "x" }), /多语句|不支持的语句类型|DDL/);
+  assert.throws(() => assertWriteSafe("CREATE FUNCTION f() RETURNS int BEGIN RETURN 1; END", { allowWrite: true, allowDdl: true, connName: "x" }), /多语句|不支持的语句类型|DDL/);
+});
+check("扩展危险函数/包与 MySQL ANSI_QUOTES 引用函数名", () => {
+  assert.match(blocked("SELECT DBMS_SQL.PARSE(1,'x',1) FROM dual", "oracle"), /副作用|高风险函数/);
+  assert.match(blocked("SELECT * FROM sys.fn_xe_file_target_read_file('x',null,null,null)", "mssql"), /副作用|高风险函数/);
+  assert.match(blocked("SELECT java_method('java.lang.Runtime','getRuntime')", "hive2"), /副作用|高风险函数/);
+  assert.match(blocked("SELECT * FROM mysql('h','db','t','u','p')", "clickhouse"), /副作用|高风险函数/);
+  assert.match(blocked('SELECT "SLEEP"(5)', "mysql"), /副作用|高风险函数/);
+  allowed('SELECT "sleep(" AS x', "mysql");
+  assert.doesNotThrow(() => assertReadOnly("SELECT DBMS_XPLAN.DISPLAY() FROM dual", "oracle"));
+});
+
 console.log("== JDBC 驱动内置校验和 ==");
 check("内置驱动 pin 均为 64 位十六进制且覆盖所有有 coords 的方言", () => {
   const pins = Object.entries(DEFAULT_DRIVER_SHA256);
