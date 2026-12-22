@@ -241,7 +241,13 @@ function startJmg() {
       check(`${key}: db_search_columns`, !jmg.isErr(r) && new RegExp(table, "i").test(jmg.txt(r)), jmg.txt(r).slice(0, 240));
 
       r = await jmg.call("db_explain", { connection: rw, sql: `SELECT * FROM ${table} WHERE id = 1` });
-      check(`${key}: db_explain`, !jmg.isErr(r), jmg.txt(r).slice(0, 240));
+      if (key === "mssql") {
+        // SQL Server's SHOWPLAN cannot share a batch; the tool returns an
+        // explicit two-step hint instead of pretending to explain.
+        check(`${key}: db_explain 给出 SHOWPLAN 两步提示`, jmg.isErr(r) && /SHOWPLAN/.test(jmg.txt(r)), jmg.txt(r).slice(0, 240));
+      } else {
+        check(`${key}: db_explain`, !jmg.isErr(r), jmg.txt(r).slice(0, 240));
+      }
 
       r = await jmg.call("db_execute", {
         connection: rw,
