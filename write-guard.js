@@ -79,20 +79,57 @@ function stripComments(sql) {
 }
 
 /**
- * 掩码：把"注释"与"字符串字面量内容"替换成空白，保留引号与换行。
+ * 掩码：把"注释"与"字符串字面量/引用标识符内容"替换成空白，保留引号与换行。
  * 顺序即 P0-1 要求的：块注释 → '..' / ".." 字面量（含 '' / "" 转义）→ -- 与 # 行注释。
  * 用单次字符扫描实现：纯正则无法区分"引号里的 /* "和真正的块注释，
  * 三段式 regex 在遇到 值里含 /* 时会把后面的引号一起吞掉，造成掩码错位。
+ *
+ * 方言开关（默认都取安全方向：不确定时不把内容当注释/标识符抹掉）：
+ *   hashComments：只有 MySQL 族把 # 当行注释（PostgreSQL 的 # 是 XOR 运算符，
+ *                 当成注释会把 # 后面的 nextval/pg_sleep/FOR UPDATE 藏起来）。
+ *   bracketIdentifiers：SQL Server / SQLite 的 [ident] 引用标识符按整体掩码
+ *                 （否则 UPDATE t SET [where]=1 能伪造 WHERE）。
+ *   mysqlDoubleDash / nestedComments / dollarQuotes / pgEscapeStrings / backslashEscapes：见下。
+ *   keepIdentifierContent：仅供函数扫描使用，保留双引号/反引号/[] 标识符里的名字
+ *                 （否则 "nextval"('s') / `SLEEP`(5) / [OPENROWSET](...) 会绕过函数黑名单）。
+ *   doubleQuotesAreIdentifiers：在 keepIdentifierContent 模式下是否把 "..." 当标识符
+ *                 （MySQL 默认把双引号当字符串，不能解开，否则字符串里的 nextval( 会误杀）。
  */
 function maskLiterals(sql, opts = {}) {
   // MySQL 族默认开启反斜杠转义（\' / \"）；达梦/MSSQL/SQLite/PG 的标准串里 \ 是普通字符。
   // 默认 true 是安全方向：宁可多掩码（可能导致误拒），不可漏判（会让 \' 后的 " WHERE " 被当成真语法）。
   const backslashEscapes = opts.backslashEscapes !== false;
+  const keepIdentifiers = opts.keepIdentifierContent === true;
+  const doubleQuotesKeep =
+    keepIdentifiers && opts.doubleQuotesAreIdentifiers !== false;
   const src = String(sql == null ? "" : sql);
   let out = "";
   let i = 0;
   while (i < src.length) {
     const ch = src[i];
+    // 0a) 引用标识符：反引号 (MySQL/ClickHouse/SQLite) 与方括号 (SQL Server/SQLite)。
+    //     普通判定时整体抹成空白，避免引号里的关键字参与 WHERE/危险函数判定；
+    //     函数扫描 (keepIdentifiers) 时去掉定界符保留名字，让黑名单看得到。
+    if (ch === "`" || (opts.bracketIdentifiers === true && ch === "[")) {
+      const close = ch === "`" ? "`" : "]";
+      if (!keepIdentifiers) out += " ";
+      i++;
+      while (i < src.length) {
+        if (src[i] === close) {
+          if (src[i + 1] === close) {
+            out += keepIdentifiers ? close : "  ";
+            i += 2;
+            continue;
+          }
+          if (!keepIdentifiers) out += " ";
+          i++;
+          break;
+        }
+        out += keepIdentifiers ? src[i] : src[i] === "\n" ? "\n" : " ";
+        i++;
+      }
+      continue;
+    }
     // 0) PostgreSQL 美元引号 $$...$$ / $tag$...$tag$（只在方言允许时开启）。
     //    tag 跟随 PostgreSQL 非引号标识符：Unicode 字母/下划线开头 + 字母/数字/下划线，
     //    且前面紧贴标识符字符时不是引号（foo$tag$ 属于同一个标识符）。
@@ -206,10 +243,29 @@ function maskLiterals(sql, opts = {}) {
     const dashNext = i + 2 < src.length ? src.charCodeAt(i + 2) : -1;
     const mysqlDashOperator =
       doubleDash && opts.mysqlDoubleDash === true && dashNext > 0x20 && dashNext !== 0x7f;
-    if ((doubleDash && !mysqlDashOperator) || ch === "#") {
+    if ((doubleDash && !mysqlDashOperator) || (ch === "#" && opts.hashComments === true)) {
       out += ch === "#" ? " " : "  ";
       i += ch === "#" ? 1 : 2;
       while (i < src.length && src[i] !== "\n") { out += " "; i++; }
+      continue;
+    }
+    // 2b) 双引号标识符（PostgreSQL/Oracle/SQL Server 等）：函数扫描时保留内容，
+    //     只去掉外层引号（"" 转义还原成一个 "）；其它判定仍走下面的字面量掩码。
+    if (ch === '"' && doubleQuotesKeep) {
+      i++;
+      while (i < src.length) {
+        if (src[i] === '"') {
+          if (src[i + 1] === '"') {
+            out += '"';
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        out += src[i];
+        i++;
+      }
       continue;
     }
     // 3) 字符串字面量 '...' / "..."：内容抹空白，引号保留；'' / "" 是转义
@@ -262,7 +318,7 @@ function classifyStatement(sql, opts = {}) {
  * @param {string} sql
  * @param {{allowWrite?:boolean, allowDdl?:boolean, allowDestructive?:boolean, connName?:string,
  *          backslashEscapes?:boolean, pgEscapeStrings?:boolean, dollarQuotes?:boolean, mysqlDoubleDash?:boolean,
- *          nestedComments?:boolean}} perms
+ *          nestedComments?:boolean, hashComments?:boolean, bracketIdentifiers?:boolean}} perms
  * @returns {{kind:"dml"|"ddl"|"destructive", first:string, body:string, masked:string}}
  * @throws {Error} 不满足权限或不合法时
  */
@@ -273,6 +329,8 @@ function assertWriteSafe(sql, perms = {}) {
     dollarQuotes: perms.dollarQuotes === true,
     mysqlDoubleDash: perms.mysqlDoubleDash === true,
     nestedComments: perms.nestedComments === true,
+    hashComments: perms.hashComments === true,
+    bracketIdentifiers: perms.bracketIdentifiers === true,
   }).replace(/;\s*$/, "");
   const body = stripComments(sql).replace(/;\s*$/, ""); // 原文（只去注释），仅用于返回/展示
   const first = (masked.match(/^[A-Za-z]+/) || [""])[0].toLowerCase();

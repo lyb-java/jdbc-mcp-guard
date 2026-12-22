@@ -154,6 +154,51 @@ check("普通查询 / CTE / VALUES / SHOW 仍放行", () => {
   allowed("SHOW TABLES", "mysql");
 });
 
+console.log("== 只读守卫：方言注释与引用标识符 ==");
+check("# 只在 MySQL 族是行注释（PG 的 # 是运算符，不能藏副作用函数）", () => {
+  assert.doesNotThrow(() => assertReadOnly("SELECT 1 # pg_sleep(10)", "mysql"));
+  assert.match(blocked("SELECT 1 # nextval('order_seq')", "postgresql"), /副作用|高风险函数/);
+  assert.match(blocked("SELECT 1 # pg_sleep(10)", "postgresql"), /副作用|高风险函数/);
+  const { maskLiterals } = require("../write-guard.js");
+  // 默认不把 # 当注释：未知方言/未给标志时保留内容（安全方向）
+  assert.match(maskLiterals("SELECT 1 # pg_sleep(10)", { mysqlDoubleDash: true }), /pg_sleep/);
+  assert.ok(!/pg_sleep/.test(maskLiterals("SELECT 1 # pg_sleep(10)", { mysqlDoubleDash: true, hashComments: true })));
+});
+check("引用标识符不能藏副作用函数（PG 双引号 / MySQL 反引号 / MSSQL 方括号）", () => {
+  for (const [sql, dialect] of [
+    ["SELECT \"nextval\"('order_seq')", "postgresql"],
+    ["SELECT \"pg_sleep\"(10)", "postgresql"],
+    ["SELECT \"pg_catalog\".\"setval\"('order_seq', 42, true)", "postgresql"],
+    ["SELECT `SLEEP`(5)", "mysql"],
+    ["SELECT `GET_LOCK`('jmg', 10)", "mysql"],
+    ["SELECT * FROM [OPENROWSET]('SQLNCLI', 'x')", "mssql"],
+  ]) assert.match(blocked(sql, dialect), /副作用|高风险函数/);
+});
+check("引用标识符用作列名/别名不误杀", () => {
+  allowed("SELECT \"nextval\" FROM t", "postgresql");
+  allowed("SELECT * FROM t WHERE \"pg_sleep\" = 1", "postgresql");
+  allowed("SELECT \"for update\" AS label FROM t", "postgresql");
+  allowed("SELECT `sleep` FROM t", "mysql");
+});
+check("引用标识符不能伪造 WHERE（MySQL 反引号 / MSSQL 方括号 / PG 双引号）", () => {
+  for (const [sql, opts] of [
+    ["UPDATE t SET `where` = 1", { allowWrite: true, connName: "mysql-w", hashComments: true, mysqlDoubleDash: true }],
+    ["UPDATE t SET [where] = 1", { allowWrite: true, connName: "mssql-w", bracketIdentifiers: true }],
+    ['UPDATE t SET "where" = 1', { allowWrite: true, connName: "pg-w" }],
+  ]) {
+    assert.throws(() => assertWriteSafe(sql, opts), /必须带 WHERE/);
+    assert.doesNotThrow(() => assertWriteSafe(sql + " WHERE id = 1", opts));
+  }
+});
+check("MySQL # 注释里的 WHERE 不能伪造条件", () => {
+  assert.throws(
+    () => assertWriteSafe("DELETE FROM t # WHERE id=1", { allowWrite: true, connName: "mysql-w", hashComments: true, mysqlDoubleDash: true }),
+    /必须带 WHERE/
+  );
+  // 非 MySQL 方言 # 不是注释：PG 里 (1 # 0) 是 XOR 表达式，后面的 WHERE 是真实语法
+  assert.doesNotThrow(() => assertWriteSafe("UPDATE t SET x = 1 WHERE (1 # 0) = 1", { allowWrite: true, connName: "pg-w" }));
+});
+
 console.log("== JDBC 驱动内置校验和 ==");
 check("内置驱动 pin 均为 64 位十六进制且覆盖所有有 coords 的方言", () => {
   const pins = Object.entries(DEFAULT_DRIVER_SHA256);

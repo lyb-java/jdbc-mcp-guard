@@ -76,6 +76,8 @@ function auditPreview(sql, dialect) {
     dollarQuotes: dollarQuotesFor(dialect),
     mysqlDoubleDash: mysqlDoubleDashFor(dialect),
     nestedComments: nestedCommentsFor(dialect),
+    hashComments: hashCommentsFor(dialect),
+    bracketIdentifiers: bracketIdentifiersFor(dialect),
   })
     .replace(/'\s*'/g, "'?'")
     .replace(/"\s*"/g, '"?"')
@@ -117,6 +119,20 @@ function mysqlDoubleDashFor(dialect) {
 function nestedCommentsFor(dialect) {
   const k = DIALECT_TO_DRIVER[String(dialect || "").trim().toLowerCase()];
   return k === "postgresql" || k === "mssql";
+}
+// MySQL 族把 # 当行注释；PostgreSQL 等方言里 # 是运算符，不能抹掉它后面的内容。
+function hashCommentsFor(dialect) {
+  return AUDIT_MYSQL.has(String(dialect || "").trim().toLowerCase());
+}
+// SQL Server / SQLite 支持 [ident] 方括号引用标识符；PostgreSQL 的 [] 是数组下标，不能掩码。
+function bracketIdentifiersFor(dialect) {
+  const k = DIALECT_TO_DRIVER[String(dialect || "").trim().toLowerCase()];
+  return k === "mssql" || k === "sqlite";
+}
+// "..." 在 PostgreSQL/Oracle/SQL Server 等是标识符；MySQL 默认是字符串（ANSI_QUOTES 未跟踪），
+// 只在非 MySQL 方言的函数扫描里保留双引号标识符内容，避免把字符串里的 "nextval(" 误判。
+function doubleQuotesAreIdentifiersFor(dialect) {
+  return !AUDIT_MYSQL.has(String(dialect || "").trim().toLowerCase());
 }
 // 二次防线：即使首关键字合法（如 WITH ... DELETE），出现这些写/DDL 关键字一律拒绝。
 // 判定一律在 maskLiterals() 的掩码 body 上做，否则「WHERE remark='update'」会被误杀（P0-1）。
@@ -475,13 +491,16 @@ function auditNote() {
 function assertReadOnly(sql, dialect) {
   // P0-1：判定一律用掩码 body —— 注释/字符串字面量里的关键字不再影响只读判定，
   // 同时修掉「值里含分号被当多语句」「WHERE remark='update' 被误杀」。
-  const body = maskLiterals(sql, {
+  const maskOpts = {
     backslashEscapes: mysqlBackslashEscapes(dialect),
     pgEscapeStrings: pgEscapeStringsFor(dialect),
     dollarQuotes: dollarQuotesFor(dialect),
     mysqlDoubleDash: mysqlDoubleDashFor(dialect),
     nestedComments: nestedCommentsFor(dialect),
-  }).replace(/;\s*$/, "");
+    hashComments: hashCommentsFor(dialect),
+    bracketIdentifiers: bracketIdentifiersFor(dialect),
+  };
+  const body = maskLiterals(sql, maskOpts).replace(/;\s*$/, "");
   const first = (body.match(/^[A-Za-z]+/) || [""])[0].toLowerCase();
   if (!READONLY_KEYWORDS.has(first)) {
     throw new Error(
@@ -501,7 +520,19 @@ function assertReadOnly(sql, dialect) {
   if (FILE_IO.test(body)) {
     throw new Error("只读守卫拒绝执行：语句里含文件 I/O / 服务端文件读取关键字（INTO OUTFILE / LOAD_FILE / COPY / pg_read_file 等），一律不放行。");
   }
-  if (READONLY_DANGEROUS_FUNCS.test(body) || READONLY_DANGEROUS_PACKAGES.test(body)) {
+  // 引用标识符（"nextval"('s') / `SLEEP`(5) / [OPENROWSET](...)）在普通掩码里会被抹掉，
+  // 函数黑名单必须再扫一遍保留标识符名字的版本（字符串与注释仍被掩码）。
+  const fnBody = maskLiterals(sql, {
+    ...maskOpts,
+    keepIdentifierContent: true,
+    doubleQuotesAreIdentifiers: doubleQuotesAreIdentifiersFor(dialect),
+  });
+  if (
+    READONLY_DANGEROUS_FUNCS.test(body) ||
+    READONLY_DANGEROUS_PACKAGES.test(body) ||
+    READONLY_DANGEROUS_FUNCS.test(fnBody) ||
+    READONLY_DANGEROUS_PACKAGES.test(fnBody)
+  ) {
     throw new Error(
       "只读守卫拒绝执行：语句调用了有副作用/高风险函数（如 nextval / setval / pg_sleep / load_extension / url() / dbms_* 等），只读查询不允许。"
     );
@@ -822,6 +853,8 @@ async function runWrite({ sql, connection, reason, confirm, maxAffected, timeout
     dollarQuotes: dollarQuotesFor(conn.dialect),
     mysqlDoubleDash: mysqlDoubleDashFor(conn.dialect),
     nestedComments: nestedCommentsFor(conn.dialect),
+    hashComments: hashCommentsFor(conn.dialect),
+    bracketIdentifiers: bracketIdentifiersFor(conn.dialect),
   });
   const isDdl = verdict.kind === "ddl" || verdict.kind === "destructive";
   const wCommit = String(confirm || "").toUpperCase() === "YES";

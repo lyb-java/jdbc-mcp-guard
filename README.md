@@ -16,7 +16,7 @@ Works with any JDBC driver: **Dameng (DM8), MySQL / MariaDB / TiDB / OceanBase /
 ## 30 seconds
 
 ```bash
-npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.1/jdbc-mcp-guard-0.8.1.tgz
+npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.9.0/jdbc-mcp-guard-0.9.0.tgz
 # (or `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` once the package is published on npm)
 
 # 1) a write without WHERE — refused before it reaches the database
@@ -124,7 +124,7 @@ See [examples/](examples/) for more connection templates (MySQL, DM8, Oracle, cu
 |---|---|
 | From source | `git clone … && npm install` (above) |
 | Docker | `docker build -t jdbc-mcp-guard .` then `docker run -i --rm -v ~/.jdbc-mcp-guard:/data jdbc-mcp-guard` — see [docs/docker.md](docs/docker.md) |
-| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.8.1/jdbc-mcp-guard-0.8.1.tgz` (available without an npm login) |
+| GitHub Release tarball | `npm i -g https://github.com/lyb-java/jdbc-mcp-guard/releases/download/v0.9.0/jdbc-mcp-guard-0.9.0.tgz` (available without an npm login) |
 | npm | `npm i -g jdbc-mcp-guard` / `npx jdbc-mcp-guard` — only after the package is published to npm; the release workflow skips npm when `NPM_TOKEN` is not configured, so use the tarball above meanwhile |
 | DSH plugin | Plugins → Add plugin → paste the Release tarball URL (or, once listed, install `jdbc-mcp-guard` from the DSH market) |
 | Verify the package | `npm run test:pack` (packs, installs into a temp dir and checks the MCP handshake) |
@@ -177,12 +177,12 @@ Everything is **off by default**. Permissions live in the connection file:
 
 Guard rules (see [docs/security-model.md](docs/security-model.md)):
 
-1. `UPDATE` / `DELETE` / `MERGE` without a real `WHERE` are rejected — verification runs on **masked SQL** (block/line comments and string literals are blanked first; MySQL backslash escapes are dialect-aware).
+1. `UPDATE` / `DELETE` / `MERGE` without a real `WHERE` are rejected — verification runs on **masked SQL** (block/line comments, string literals and quoted identifiers are blanked first; MySQL backslash escapes, MySQL `#` comments, PostgreSQL/SQL Server nested comments and SQL Server `[identifier]` quoting are dialect-aware).
 2. A statement containing multiple statements is rejected.
 3. `GRANT` / `REVOKE` / `CALL` / `EXEC` and file I/O (`INTO OUTFILE`, `LOAD_FILE`, `COPY`, `pg_read_file`, …) are always rejected.
 4. DDL is never executed during dry-run; DML dry-runs are rolled back.
 5. Writes touching more rows than `maxAffected` are rolled back.
-6. Read-only `db_query` also rejects side-effecting / high-risk function calls (`nextval`, `setval`, `pg_sleep`, `pg_advisory_lock`, `SLEEP`, `BENCHMARK`, `GET_LOCK`, `load_extension`, `writefile`, ClickHouse `url()/file()` table functions, Oracle `UTL_*`/`DBMS_*`, H2 `CSVREAD`/`FILE_READ`, SQL Server `OPENROWSET`, …) and row-locking clauses (`FOR UPDATE`, `FOR SHARE`, `FOR NO KEY UPDATE`, `FOR KEY SHARE`, `LOCK IN SHARE MODE`, SQL Server `WITH (UPDLOCK/HOLDLOCK/TABLOCKX)`). Literals and comments containing those words are masked first and stay allowed.
+6. Read-only `db_query` also rejects side-effecting / high-risk function calls (`nextval`, `setval`, `pg_sleep`, `pg_advisory_lock`, `SLEEP`, `BENCHMARK`, `GET_LOCK`, `load_extension`, `writefile`, ClickHouse `url()/file()` table functions, Oracle `UTL_*`/`DBMS_*`, H2 `CSVREAD`/`FILE_READ`, SQL Server `OPENROWSET`, …) and row-locking clauses (`FOR UPDATE`, `FOR SHARE`, `FOR NO KEY UPDATE`, `FOR KEY SHARE`, `LOCK IN SHARE MODE`, SQL Server `WITH (UPDLOCK/HOLDLOCK/TABLOCKX)`). Literals and comments containing those words are masked first and stay allowed; quoted function names (`"nextval"(...)`, `` `SLEEP`(...) ``, `[OPENROWSET](...)`) are still caught by the denylist.
 
 **Defense in depth:** the first line of defense is the database account itself. Use a read-only account for read-only connections and grant DML only where you actually need it.
 
@@ -247,7 +247,7 @@ Drivers are resolved in this order:
 
 ```bash
 npm install
-npm test        # 20 read-only guard + 91 write-guard + 31 credential-reference assertions, SQLite (no external database needed)
+npm test        # 25 read-only guard + 95 write-guard + 31 credential-reference assertions, SQLite (no external database needed)
 ```
 
 The regression suite spins up the MCP server over stdio, exercises every guard tier and cleans up after itself. It uses the prebuilt bridge jar (no JDK needed) and downloads the SQLite/H2 drivers once (`$JMG_HOME/drivers`). Rebuild the bridge with `npm run build:java` (JDK 17+) after changing the Java sources.

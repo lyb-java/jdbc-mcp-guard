@@ -1,6 +1,10 @@
 # Roadmap
 
-## 0.8.1 (current)
+## 0.9.0 (current)
+
+- Dialect-aware comment/identifier masking hardening: `#` is only a MySQL-family line comment (PostgreSQL `#` is XOR, so it cannot hide `pg_sleep`/`nextval`); quoted identifiers (MySQL backticks, SQL Server brackets, PostgreSQL double quotes) cannot forge `WHERE` or hide denylisted functions (`"nextval"('s')`, `` `SLEEP`(5) ``, `[OPENROWSET](...)`). 25 read-only guard assertions, 95 write-guard and 31 credential-reference assertions.
+
+## 0.8.1
 
 - Nested block comments (PostgreSQL / SQL Server) are masked by depth, closing `/* /* */ WHERE 1=1 */` as comment content; PostgreSQL `U&'...'` Unicode escape strings honor backslash-escaped quotes. 20 read-only guard assertions now.
 

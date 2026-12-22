@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 — 2026-12-22
+
+- **Fix (write guard / WHERE bypass)**: quoted identifiers are now masked as identifiers instead of passing their contents into keyword checks. Previously MySQL backtick `` UPDATE t SET `where` = 1 `` (and SQL Server bracket `UPDATE t SET [where] = 1`) satisfied the mandatory-WHERE check on an all-row update; PostgreSQL double-quoted `"where"` is masked too. Real `WHERE` clauses and quoted column names in ordinary statements keep working.
+- **Fix (read-only guard / `#` comment scope)**: `#` is now a line comment only for MySQL-family dialects. PostgreSQL's `#` is the bitwise-XOR operator, so `SELECT 1 # pg_sleep(10)` / `SELECT 1 # nextval('s')` used to hide the function call behind a fake comment; it is now rejected. Write guard `DELETE FROM t # WHERE id=1` is still rejected on MySQL while PostgreSQL treats the `WHERE` as real syntax.
+- **Fix (read-only guard / quoted function names)**: the side-effect/row-lock function denylist now also scans quoted identifiers — `"nextval"('s')`, `"pg_catalog"."setval"(...)`, `` `SLEEP`(5) ``, `[OPENROWSET](...)` are rejected. Plain quoted column names/aliases that merely share those words are still allowed. Nested dialect flags (`hashComments`, `bracketIdentifiers`, `doubleQuotesAreIdentifiers`) are wired through `assertReadOnly` / `assertWriteSafe` / audit preview.
+- **Tests**: `test/readonly-guard.test.js` grows to **25** assertions (5 new: dialect-specific `#`, quoted functions, no false positives, quoted-identifier WHERE bypasses, MySQL `#` WHERE); `test/regress.js` adds MCP-level regressions for backtick/bracket/double-quote `where` and `` `SLEEP`(5) ``. `npm test` = 25 read-only + 95 write-guard + 31 credential-reference.
+
 ## 0.8.1 — 2026-12-22
 
 - **Fix (write guard)**: block comments are now masked by nesting depth for PostgreSQL and SQL Server. Previously `UPDATE t SET x=1 /* /* */ WHERE 1=1 */` closed at the first `*/`, exposed a fake `WHERE`, and passed the mandatory-WHERE check against PostgreSQL/SQL Server where the database treats the rest as (nested) comment content. Non-nesting dialects (MySQL/SQLite/Oracle/DB2) keep first-`*/` semantics.

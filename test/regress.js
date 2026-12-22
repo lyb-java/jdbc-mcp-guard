@@ -32,6 +32,8 @@ const CFG_DRIVERS = path.join(JMG_HOME, "drivers.json");
 const CFG_ALIAS = path.join(DB_DIR, TAG + "-alias.json");
 const CFG_PG_W = path.join(DB_DIR, TAG + "-pg-w.json");
 const CFG_MYSQL_RO = path.join(DB_DIR, TAG + "-mysql-ro.json");
+const CFG_MYSQL_W = path.join(DB_DIR, TAG + "-mysql-w.json");
+const CFG_MSSQL_W = path.join(DB_DIR, TAG + "-mssql-w.json");
 const ALIAS_DIALECTS = ["tidb", "oceanbase", "starrocks", "doris", "goldendb"];
 const CFG_ALIAS_WRITES = ALIAS_DIALECTS.map((a) => path.join(DB_DIR, `${TAG}-alias-w-${a}.json`));
 const DB_FILE2 = path.join(TMP, TAG + "-p2.db");
@@ -147,6 +149,8 @@ ALIAS_DIALECTS.forEach((a, idx) => {
 });
 fs.writeFileSync(CFG_PG_W, JSON.stringify({ database: { dialect: "postgresql", allowWrite: true, driverJar: [MISSING_DRIVER] } }));
 fs.writeFileSync(CFG_MYSQL_RO, JSON.stringify({ database: { dialect: "mysql", driverJar: [MISSING_DRIVER] } }));
+fs.writeFileSync(CFG_MYSQL_W, JSON.stringify({ database: { dialect: "mysql", allowWrite: true, driverJar: [MISSING_DRIVER] } }));
+fs.writeFileSync(CFG_MSSQL_W, JSON.stringify({ database: { dialect: "mssql", allowWrite: true, driverJar: [MISSING_DRIVER] } }));
 
 // ── MCP server（stdio）───────────────────────────────────────────────────────
 const srv = spawn(process.execPath, [SERVER], { stdio: ["pipe", "pipe", "pipe"] });
@@ -366,12 +370,20 @@ const isErr = (r) => Boolean(r.result?.isError) || /✗|拒绝|失败|未知连�
   check("db_execute 拒 DDL", isErr(ddl) && /DDL|只允许/.test(txt(ddl)), "");
 
   console.log("== P0-1 掩码：注释/字面量绕过 ==");
-  const hashDelete = await call(60, "db_execute", { sql: "DELETE FROM t1 # WHERE id=1", connection: TAG + "-w", reason: "回归：# 注释不得绕过 WHERE 检查" });
+  const hashDelete = await call(60, "db_execute", { sql: "DELETE FROM t1 # WHERE id=1", connection: TAG + "-mysql-w", reason: "回归：# 注释不得绕过 WHERE 检查" });
   check("# 注释里的 WHERE 不得绕过全表检查", isErr(hashDelete) && /WHERE/.test(txt(hashDelete)), txt(hashDelete).slice(0, 140));
+  const backtickWhere = await call(160, "db_execute", { sql: "UPDATE t1 SET `where` = 1", connection: TAG + "-mysql-w", reason: "回归：反引号列名不得伪造 WHERE" });
+  check("MySQL 反引号列名 `where` 不得伪造 WHERE", isErr(backtickWhere) && /WHERE/.test(txt(backtickWhere)), txt(backtickWhere).slice(0, 140));
+  const bracketWhere = await call(161, "db_execute", { sql: "UPDATE t1 SET [where] = 1", connection: TAG + "-mssql-w", reason: "回归：方括号列名不得伪造 WHERE" });
+  check("MSSQL 方括号列名 [where] 不得伪造 WHERE", isErr(bracketWhere) && /WHERE/.test(txt(bracketWhere)), txt(bracketWhere).slice(0, 140));
+  const dqWhere = await call(162, "db_execute", { sql: 'UPDATE t1 SET "where" = 1', connection: TAG + "-pg-w", reason: "回归：双引号列名不得伪造 WHERE" });
+  check("PG 双引号列名 \"where\" 不得伪造 WHERE", isErr(dqWhere) && /WHERE/.test(txt(dqWhere)), txt(dqWhere).slice(0, 140));
+  const quotedSleep = await call(163, "db_query", { sql: "SELECT `SLEEP`(5)", connection: TAG + "-mysql-ro" });
+  check("MySQL 反引号 `SLEEP`(5) 只读守卫拒绝", isErr(quotedSleep) && /副作用|高风险函数/.test(txt(quotedSleep)), txt(quotedSleep).slice(0, 140));
   const litWhere = await call(61, "db_execute", { sql: "UPDATE t1 SET name = 'where'", connection: TAG + "-w", reason: "回归：字面量 where 不得绕过 WHERE 检查" });
   check("字面量 'where' 不得绕过全表检查", isErr(litWhere) && /WHERE/.test(txt(litWhere)), txt(litWhere).slice(0, 140));
   // 纯函数单测：MySQL 反斜杠转义不得让字符串提前闭合（否则 \' 之后的 WHERE 会被当成真语法）
-  const bsMasked = maskLiterals("UPDATE t1 SET name = 'x\\' WHERE 1=1 #'", { backslashEscapes: true });
+  const bsMasked = maskLiterals("UPDATE t1 SET name = 'x\\' WHERE 1=1 #'", { backslashEscapes: true, hashComments: true });
   check("反斜杠转义不得提前闭合字符串", !/\bwhere\b/i.test(bsMasked), bsMasked.slice(0, 120));
   const dollarMasked = maskLiterals("UPDATE t1 SET note = $$ WHERE id=1 $$", { dollarQuotes: true });
   check("PG 美元引号内容被掩码（WHERE 不参与判定）", !/\bwhere\b/i.test(dollarMasked), dollarMasked.slice(0, 120));
@@ -482,7 +494,7 @@ function cleanup() {
     if (DRIVERS_BACKUP !== null) fs.writeFileSync(CFG_DRIVERS, DRIVERS_BACKUP);
     else fs.unlinkSync(CFG_DRIVERS);
   } catch { /* 已不存在或不可还原 */ }
-  for (const f of [CFG, CFG_W, CFG_H2, CFG_BAD, CFG_P2, CFG_ALIAS, CFG_PG_W, CFG_MYSQL_RO, ...CFG_ALIAS_WRITES, DB_FILE, DB_FILE2, path.join(TMP, TAG + "-blocker")]) {
+  for (const f of [CFG, CFG_W, CFG_H2, CFG_BAD, CFG_P2, CFG_ALIAS, CFG_PG_W, CFG_MYSQL_RO, CFG_MYSQL_W, CFG_MSSQL_W, ...CFG_ALIAS_WRITES, DB_FILE, DB_FILE2, path.join(TMP, TAG + "-blocker")]) {
     try { fs.unlinkSync(f); } catch { /* */ }
   }
 }
